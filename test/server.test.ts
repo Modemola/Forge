@@ -24,7 +24,7 @@ before(async () => {
   dir = await mkdtemp(join(tmpdir(), "court-"));
   memories = new MemoryStore("secret", join(dir, "memories"));
   court = createCourt({
-    publicHost: HOST, phone: "+1 555 010 0199", authToken: TOKEN, maxCalls: 2, maxPerNumber: 2,
+    publicHost: HOST, phone: "+1 555 010 0199", authToken: TOKEN, maxCalls: 2, maxPerNumber: 2, practicePerDay: 3,
     brain: new ScriptedBrain(), store: new RulingStore(join(dir, "rulings")), memories,
     judgeRuling: async () => ({ ...SEALED, title: "<b>Clock</b>", memory: "You again. The clock sends its regards." }),
   });
@@ -170,4 +170,38 @@ test("sounds are served, and withheld numbers are never remembered", async () =>
   assert.equal(Buffer.from(await res.arrayBuffer()).subarray(0, 4).toString(), "RIFF");
   assert.equal((await fetch(`http://localhost:${port}/sounds/constructor.wav`)).status, 404);
   assert.equal(memories.key("anonymous"), null);
+});
+
+test("a trial can be played in the browser, but not from another website", async () => {
+  assert.equal((await fetch(`http://localhost:${port}/practice`)).status, 200);
+  const open = (origin: string) => new WebSocket(`ws://localhost:${port}/practice`, { headers: { origin } });
+  const outsider = open("https://elsewhere.example");
+  await new Promise((resolve) => outsider.on("unexpected-response", (_req, res) => resolve(res.statusCode)));
+
+  const ws = open(`http://localhost:${port}`);
+  const sent: { type: string; role?: string; id?: string }[] = [];
+  ws.on("message", (data) => sent.push(JSON.parse(String(data))));
+  await until(() => sent.some((m) => m.type === "text"));
+  assert.ok(sent.some((m) => m.type === "speaker" && m.role === "JUDGE"));
+  assert.ok(!sent.some((m) => m.type === "config"));
+  for (let turn = 0; turn < 5; turn++) {
+    ws.send(JSON.stringify({ type: "prompt", voicePrompt: "Guilty", last: true }));
+    await wait(60);
+  }
+  await until(() => sent.some((m) => m.type === "ruling" && /^\d{6}$/.test(m.id!)));
+  ws.close();
+  await wait(30);
+});
+
+test("without a way to check Twilio's signature, the phone line stays closed", async () => {
+  const closed = createCourt({
+    publicHost: HOST, phone: "", authToken: null, phoneLine: false, maxCalls: 2, maxPerNumber: 2, memories: null,
+    brain: new ScriptedBrain(), store: new RulingStore(join(dir, "closed")), judgeRuling: async () => SEALED,
+  });
+  await new Promise<void>((resolve) => closed.http.listen(0, resolve));
+  const at = `http://localhost:${(closed.http.address() as AddressInfo).port}`;
+  assert.equal((await fetch(`${at}/voice`, { method: "POST" })).status, 403);
+  assert.equal((await fetch(`${at}/practice`)).status, 404);
+  closed.http.closeAllConnections();
+  closed.http.close();
 });

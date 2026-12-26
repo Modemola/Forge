@@ -33,6 +33,12 @@ npm run sim
 
 Type what the caller says. Start a line with `!` to talk over the court.
 
+## Play in the browser
+
+`npm start`, then open `http://localhost:8080/practice`. It uses the browser's own voices and speech recognition, so it needs no Twilio account. Chrome works best.
+
+To put it online for free, create a Blueprint on [Render](https://render.com) from this repository and enter a `GEMINI_API_KEY`. The phone line stays closed until `TWILIO_AUTH_TOKEN` is set.
+
 ## Take real calls
 
 1. In the Twilio Console, accept the AI features addendum under Voice settings, and buy a voice number. Conversation Relay needs an upgraded account.

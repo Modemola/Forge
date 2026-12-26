@@ -1,0 +1,11 @@
+# Free hosting on Render: New > Blueprint, then choose this repository.
+services:
+  - type: web
+    name: sue-anything
+    runtime: docker
+    plan: free
+    healthCheckPath: /health
+    branch: dev/clever-darwin-mxkfa8
+    envVars:
+      - key: GEMINI_API_KEY
+        sync: false

@@ -28,7 +28,36 @@ input{width:9em}button{background:var(--bench);color:#fff;border-color:var(--ben
 </style></head><body><main>${body}</main></body></html>`;
 }
 
-export function homePage(phone: string): string {
+export function practicePage(): string {
+  return page(
+    "Practice courtroom",
+    `<h1 class="intro">The practice courtroom</h1>
+<p class="intro">Sue a thing, out loud, in your browser. Headphones help. In the phone version, the voices can act.</p>
+<style>
+.playing main{padding:20px 20px 16px;height:calc(100dvh - 32px);display:flex;flex-direction:column}.playing{padding:16px 12px}
+.playing .intro,.playing footer{display:none}.playing #log{flex:1;overflow-y:auto;min-height:0}
+#log p{margin:0 0 14px}#log strong{display:block;font-size:15px}#log .you{padding-left:28px}
+#status{min-height:1.5em;margin:12px 0 8px;color:#4b5262}
+[hidden]{display:none!important}
+#talk{width:100%;font-size:22px;padding:16px;margin-bottom:12px}
+#form{display:flex;gap:8px}#form input{flex:1;min-width:0;width:auto}
+.mute{margin-top:14px;font-size:15px}.mute input{width:auto}
+</style>
+<div id="log"></div>
+<p id="status" role="status"></p>
+<button id="start" type="button">Enter the court</button>
+<p><a id="card" href="/" hidden>See your ruling</a></p>
+<div id="controls" hidden>
+<button id="talk" type="button">Object!</button>
+<form id="form"><input id="text" aria-label="Type your answer" placeholder="Or type your answer" maxlength="600" autocomplete="off"><button>Send</button></form>
+<label class="mute"><input id="mute" type="checkbox"> Mute the court</label>
+</div>
+<footer>Every voice is AI. Your browser turns your speech into text, and some browsers send the audio to their maker to do it. An outside AI service then reads that text, so please keep private details out of it. This is comedy, not legal advice.</footer>
+<script src="/practice.js" type="module"></script>`,
+  );
+}
+
+export function homePage(phone: string, practice = false): string {
   const number = phone
     ? `<p><a class="phone" href="tel:${escape(phone.replace(/[^+\d]/g, ""))}">${escape(phone)}</a></p>`
     : "<p>The phone line opens soon.</p>";
@@ -37,6 +66,7 @@ export function homePage(phone: string): string {
     `<h1>Sue anything. It has to defend itself.</h1>
 <p>Call the court and sue your alarm clock, your knee or Mondays. The thing you sue takes the stand, and the judge gives a verdict in about three minutes.</p>
 ${number}
+${practice ? '<p><a href="/practice">Try it in your browser</a></p>' : ""}
 <form action="/ruling" method="get"><label for="id">Find your ruling by case number</label>
 <input id="id" name="id" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" placeholder="123456" required> <button>Open ruling</button></form>
 <footer>Every voice in court is AI, and an outside AI service processes what you say, so please keep private details out of it. This is comedy, not legal advice.</footer>`,
