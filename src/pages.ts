@@ -1,0 +1,72 @@
+import type { StoredRuling } from "./ruling.ts";
+
+export function escape(text: string): string {
+  return text.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+}
+
+function page(title: string, body: string, head = ""): string {
+  return `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>${escape(title)}</title>${head}
+<style>
+:root{--ink:#1d2433;--paper:#fbfaf6;--bench:#24402f;--stamp:#b3261e}
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;display:grid;place-items:center;padding:24px 16px;background:var(--bench);color:var(--ink);font:18px/1.5 Georgia,"Times New Roman",serif}
+main{width:100%;max-width:560px;background:var(--paper);padding:36px 28px;border-radius:4px;box-shadow:0 12px 40px #0006}
+h1{font-size:32px;line-height:1.15;margin:0 0 16px}
+h2{font-size:17px;margin:24px 0 2px}
+p{margin:0 0 12px}
+.stamp{display:inline-block;margin:20px 0 4px;padding:6px 14px;border:3px solid var(--stamp);color:var(--stamp);font-size:22px;font-weight:bold;transform:rotate(-3deg)}
+blockquote{margin:24px 0 0;padding-top:20px;border-top:1px solid #1d243333;font-size:22px;font-style:italic}
+cite{display:block;font-size:16px;font-style:normal;margin-top:6px}
+footer{margin-top:28px;font-size:15px;color:#4b5262}
+a{color:var(--bench)}
+.phone{font-size:30px;font-weight:bold;white-space:nowrap}
+label{display:block;margin-top:24px}
+input,button{font:inherit;padding:10px 12px;border-radius:4px;border:1px solid #1d243366}
+input{width:9em}button{background:var(--bench);color:#fff;border-color:var(--bench);cursor:pointer}
+</style></head><body><main>${body}</main></body></html>`;
+}
+
+export function homePage(phone: string): string {
+  const number = phone
+    ? `<p><a class="phone" href="tel:${escape(phone.replace(/[^+\d]/g, ""))}">${escape(phone)}</a></p>`
+    : "<p>The phone line opens soon.</p>";
+  return page(
+    "Sue Anything",
+    `<h1>Sue anything. It has to defend itself.</h1>
+<p>Call the court and sue your alarm clock, your knee or Mondays. The thing you sue takes the stand, and the judge gives a verdict in about three minutes.</p>
+${number}
+<form action="/ruling" method="get"><label for="id">Find your ruling by case number</label>
+<input id="id" name="id" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" placeholder="123456" required> <button>Open ruling</button></form>
+<footer>Every voice in court is AI. This is comedy, not legal advice.</footer>`,
+  );
+}
+
+export function rulingPage(stored: StoredRuling): string {
+  const { ruling } = stored;
+  if (stored.status === "pending" || !ruling) {
+    return page(
+      "Ruling being typed",
+      "<h1>The clerk is still typing</h1><p>Your ruling will appear here in a few seconds.</p>",
+      '<meta name="robots" content="noindex"><meta http-equiv="refresh" content="3">',
+    );
+  }
+  const won = ruling.winner === "plaintiff";
+  return page(
+    ruling.title,
+    `<p>Case ${escape(stored.id.slice(0, 3))}-${escape(stored.id.slice(3))}</p>
+<h1>${escape(ruling.title)}</h1>
+<h2>Charge</h2><p>${escape(ruling.charge)}</p>
+<div class="stamp">${won ? "Plaintiff wins" : "Not guilty"}</div>
+<h2>Reason</h2><p>${escape(ruling.reason)}</p>
+<h2>Sentence</h2><p>${escape(ruling.sentence)}</p>
+<blockquote>“${escape(ruling.quote)}”<cite>${escape(ruling.quoteBy)}</cite></blockquote>
+<footer><a href="/">Sue something yourself</a>. A comedy court with AI voices, not legal advice.</footer>`,
+    `<meta name="robots" content="noindex"><meta property="og:title" content="${escape(ruling.title)}"><meta property="og:description" content="${escape(ruling.sentence)}">`,
+  );
+}
+
+export function missingPage(): string {
+  return page("No such case", '<h1>No such case</h1><p>Check the case number and <a href="/">try again</a>.</p>');
+}

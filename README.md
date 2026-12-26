@@ -1,1 +1,52 @@
-# Forge
+# Sue Anything
+
+Phone a courtroom and sue anything: your alarm clock, your knee, Mondays. Whatever you sue takes the stand and defends itself, and a judge gives a verdict in about three minutes.
+
+Built for the Twilio Voice AI Hackathon, Track 2 (The Voice-First NPC), with Twilio Conversation Relay and Claude.
+
+## How it works
+
+```
+caller <-> Twilio Conversation Relay <-> this server <-> Claude
+           (speech to text, voices)      (the trial)     (the lines)
+```
+
+- **One call, four voices.** Claude writes a script with speaker markers. The server splits it as it streams and changes the voice before each speaker (`src/stage-parser.ts`, `src/call.ts`).
+- **A trial with a shape.** Code decides the stage: testimony, cross-examination, surprise witness, a sincere moment, verdict. Claude writes the lines (`src/trial.ts`, `src/script.ts`).
+- **Interruptions count.** If you talk over the court, it stops, remembers only what you actually heard, and may hold you in contempt.
+- **It knows when to stop joking.** If a caller sounds in distress, the comedy pauses, and the clerk checks on them and points to real help.
+- **A ruling to share.** Each verdict gets a case number and a web page.
+
+## Try it by text
+
+Needs Node 22.18 or newer.
+
+```sh
+npm install
+cp .env.example .env   # add ANTHROPIC_API_KEY, or leave it empty for canned lines
+npm run sim
+```
+
+Type what the caller says. Start a line with `!` to talk over the court.
+
+## Take real calls
+
+1. In the Twilio Console, accept the AI features addendum under Voice settings, and buy a voice number. Conversation Relay needs an upgraded account.
+2. Fill in `.env`: `ANTHROPIC_API_KEY`, `TWILIO_AUTH_TOKEN`, `PUBLIC_HOST` and `PHONE_NUMBER`.
+3. Run `npm start` on a host with HTTPS. A `Dockerfile` is included.
+4. Set the number's incoming call webhook to `https://YOUR_HOST/voice` (POST).
+
+## Privacy
+
+Transcripts are held in memory during a call and sent to Claude to write the lines and the ruling card. The server saves only the ruling card, for 60 days, and never saves phone numbers. Anyone who has a case number can open its ruling.
+
+## Tests
+
+```sh
+npm test
+npm run typecheck
+```
+
+## License
+
+MIT

@@ -1,0 +1,196 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { ScriptedBrain, toMessages } from "../src/brain.ts";
+import { trimToHeard } from "../src/call.ts";
+import { parseRuling } from "../src/ruling.ts";
+import { soundsSerious } from "../src/script.ts";
+import { StageParser } from "../src/stage-parser.ts";
+import { Trial, WRAP_UP_MS } from "../src/trial.ts";
+import { FakeBrain, heard, start, until, wait } from "./helpers.ts";
+
+test("the parser gives the same result however the text is cut", () => {
+  const script = "@HOLD\n@JUDGE Silence.\n@DEFENDANT [sighs] He hit me @ nine. @WITNESS: Twice!";
+  const run = (size: number) => {
+    const parser = new StageParser();
+    const events = [];
+    for (let i = 0; i < script.length; i += size) events.push(...parser.push(script.slice(i, i + size)));
+    events.push(...parser.flush());
+    let out = "";
+    for (const e of events) out += e.kind === "text" ? e.text : e.kind === "speaker" ? `<${e.role}>` : `!${e.name}`;
+    return out.replace(/\s+/g, " ");
+  };
+  const whole = run(script.length);
+  assert.equal(whole, "!HOLD <JUDGE> Silence. <DEFENDANT> [sighs] He hit me nine. <WITNESS> Twice!");
+  for (let size = 1; size < 12; size++) assert.equal(run(size), whole);
+});
+
+test("a trial runs from complaint to verdict and then ends the call", async () => {
+  let verdicts = 0;
+  const { call, sent, say } = start(new ScriptedBrain(), {
+    onVerdict: () => verdicts++,
+    farewell: [{ role: "CLERK", text: "Your ruling is ready." }],
+  });
+  for (const line of ["My alarm clock ruins my life", "It was seven times", "I changed jobs", "I don't sleep", "Fine"]) {
+    const before = sent.length;
+    say(line);
+    await until(() => sent.length > before);
+    await wait(30);
+  }
+  await until(() => call.ended);
+  const lines = heard(sent);
+  assert.match(lines[0]!, /^CLERK: All rise/);
+  assert.ok(lines.includes("DEFENDANT: [exhausted] He set me for six, Your Honor. I rang at six. He hit me. Nine times."));
+  assert.ok(lines.includes("JUDGE: Court is adjourned."));
+  assert.equal(lines.at(-1), "CLERK: Your ruling is ready.");
+  assert.equal(sent.at(-1)!.type, "end");
+  assert.equal(verdicts, 1);
+  const verdictText = sent.filter((m) => m.type === "text").slice(-3);
+  assert.ok(verdictText.every((m) => !m.interruptible), "the verdict can't be talked over");
+});
+
+test("interrupting keeps only what the caller heard and tells the model", async () => {
+  const brain = new FakeBrain("@JUDGE I call the clock.\n@DEFENDANT He hit me. Nine times.", "@JUDGE Quiet!");
+  const { call, say } = start(brain);
+  say("I'm suing my clock");
+  await until(() => call.turns[0]?.spoken.length === 2 && call.turns[0].spoken[1]!.text.endsWith("times."));
+  call.handle({ type: "interrupt", utteranceUntilInterrupt: "He hit me" });
+  assert.deepEqual(call.turns[0]!.spoken, [
+    { role: "JUDGE", text: call.turns[0]!.spoken[0]!.text },
+    { role: "DEFENDANT", text: "He hit me" },
+  ]);
+  say("Lies!");
+  await until(() => brain.scenes.length === 2);
+  assert.match(brain.scenes[1]!.turns[1]!.cue, /cut in while the DEFENDANT/);
+  call.dispose();
+});
+
+test("talking over a reply that is still being written stops it", async () => {
+  let release = () => {};
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  const slow = async function* () {
+    yield "@JUDGE The court finds ";
+    yield "this very ";
+    await gate;
+    yield "tedious.";
+  };
+  const { call, sent, say } = start(new FakeBrain(slow, "@JUDGE Contempt."));
+  say("I'm suing Mondays");
+  await until(() => sent.some((m) => m.type === "text" && m.token.includes("finds")));
+  call.handle({ type: "interrupt", utteranceUntilInterrupt: "The court" });
+  say("Hurry up");
+  release();
+  await until(() => call.turns[1]?.spoken.length === 1);
+  await wait(20);
+  assert.ok(!sent.some((m) => m.type === "text" && m.token.includes("tedious")));
+  call.dispose();
+});
+
+test("two quick statements become one before the court answers", async () => {
+  const brain = new FakeBrain(async function* () { await wait(50); yield "@JUDGE Late."; }, "@JUDGE I see.");
+  const { call, say } = start(brain);
+  say("I'm suing");
+  await until(() => brain.scenes.length === 1);
+  say("my knee");
+  await until(() => brain.scenes.length === 2);
+  assert.equal(brain.scenes[1]!.turns.length, 1);
+  assert.equal(brain.scenes[1]!.turns[0]!.caller, "I'm suing my knee");
+  assert.equal(brain.scenes[1]!.phase, "testimony");
+  call.dispose();
+});
+
+test("HOLD keeps the trial in place, but only twice", async () => {
+  const again = "@HOLD @JUDGE What are you suing?";
+  const brain = new FakeBrain(again, again, again, "@JUDGE Fine.");
+  const { call, say } = start(brain);
+  for (let i = 1; i <= 4; i++) {
+    say("um");
+    await until(() => brain.scenes.length === i);
+    await wait(20);
+  }
+  assert.deepEqual(brain.scenes.map((s) => s.phase), ["testimony", "testimony", "testimony", "cross"]);
+  assert.match(brain.scenes[2]!.turns.at(-1)!.cue, /Do not use @HOLD again/);
+  call.dispose();
+});
+
+test("serious words stop the comedy before the model is asked", async () => {
+  const brain = new FakeBrain("@CLERK I'm glad you said so.", "@RESUME @JUDGE Back to the clock. Well?");
+  const { call, sent, say } = start(brain);
+  say("Honestly I want to kill myself");
+  assert.equal(brain.scenes.length, 0);
+  assert.match(heard(sent).at(-1)!, /^CLERK: I'm going to stop the comedy/);
+  say("I mean it");
+  await until(() => brain.scenes.length === 1);
+  assert.equal(brain.scenes[0]!.care, true);
+  assert.match(brain.scenes[0]!.turns.at(-1)!.cue, /comedy is paused/);
+  await wait(20);
+  say("I'm okay, I was joking");
+  await until(() => brain.scenes.length === 2 && !call.trial.care);
+  await wait(20);
+  assert.equal(call.trial.phase(), "testimony", "the pause does not use up a stage of the trial");
+  call.dispose();
+});
+
+test("care mode never hangs up on silence", async () => {
+  const { call, sent, say } = start(new FakeBrain(), { timing: { careSilenceMs: 10, silenceMs: 10, maxCallMs: 80 } });
+  say("I want to die");
+  await wait(200);
+  assert.equal(call.ended, false);
+  assert.ok(heard(sent).filter((l) => l.includes("still here")).length >= 2);
+  call.dispose();
+});
+
+test("everyday jokes and complaints are not mistaken for a crisis", () => {
+  for (const text of ["my clock is killing me", "I'm dead tired", "it hits me every morning", "this printer must die"])
+    assert.equal(soundsSerious(text), false, text);
+  for (const text of ["I’m not safe", "thinking about suicide", "my husband hits me", "I hurt myself on purpose"])
+    assert.equal(soundsSerious(text), true, text);
+});
+
+test("a silent caller is nudged twice and then dismissed", async () => {
+  const { call, sent } = start(new FakeBrain(), { timing: { silenceMs: 10 } });
+  await until(() => call.ended);
+  assert.match(heard(sent).at(-1)!, /dismissed for lack of a plaintiff/);
+});
+
+test("a model failure asks again, and three in a row end the call", async () => {
+  const down = new Error("overloaded");
+  const quiet = console.error;
+  console.error = () => {};
+  try {
+    const { call, sent, say } = start(new FakeBrain(down, down, down));
+    for (let i = 1; i <= 2; i++) {
+      say("hello");
+      await until(() => heard(sent).filter((l) => l.includes("dropped her machine")).length === i);
+    }
+    say("hello");
+    await until(() => call.ended);
+    assert.match(heard(sent).at(-1)!, /mistrial/);
+  } finally {
+    console.error = quiet;
+  }
+});
+
+test("a long call goes straight to the verdict", () => {
+  const trial = new Trial(0);
+  assert.equal(trial.phase(WRAP_UP_MS + 1), "testimony", "but never before the defendant has spoken");
+  trial.advance();
+  assert.equal(trial.phase(WRAP_UP_MS + 1), "verdict");
+});
+
+test("trimToHeard ignores acting directions and unknown text", () => {
+  const spoken = [{ role: "JUDGE" as const, text: "Order." }, { role: "DEFENDANT" as const, text: "[sighs] I rang at six." }];
+  assert.deepEqual(trimToHeard(spoken, "I rang").spoken[1], { role: "DEFENDANT", text: "I rang" });
+  assert.deepEqual(trimToHeard(spoken, "something else").spoken, spoken);
+});
+
+test("stage directions follow the caller as system messages", () => {
+  const roles = toMessages([
+    { caller: "a", cue: "b", spoken: [{ role: "JUDGE", text: "c" }] },
+    { caller: "d", cue: "e", spoken: [] },
+  ]).map((m) => m.role);
+  assert.deepEqual(roles, ["user", "system", "assistant", "user", "system"]);
+});
+
+test("an incomplete ruling is rejected", () => {
+  assert.throws(() => parseRuling('{"title":"x"}'), /charge/);
+});
