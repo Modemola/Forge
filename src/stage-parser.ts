@@ -15,13 +15,20 @@ export type StageEvent =
  */
 export class StageParser {
   #buffer = "";
+  /** The start of a line, kept until its first word is complete. */
+  #line = "\n";
 
   push(chunk: string): StageEvent[] {
-    this.#buffer += chunk;
+    const text = this.#line + chunk;
+    const start = /\n\s*[A-Za-z]*$/.exec(text)?.index ?? text.length;
+    this.#line = text.slice(start);
+    this.#buffer += addMissingMarkers(text.slice(0, start));
     return this.#drain(false);
   }
 
   flush(): StageEvent[] {
+    this.#buffer += addMissingMarkers(this.#line);
+    this.#line = "";
     return this.#drain(true);
   }
 
@@ -35,12 +42,13 @@ export class StageParser {
         this.#buffer = this.#buffer.slice(end);
         continue;
       }
-      const word = /^@([A-Z]*)/.exec(this.#buffer)![1]!;
+      const word = /^@([A-Za-z]*)/.exec(this.#buffer)![1]!;
+      const name = word.toUpperCase();
       if (word.length + 1 === this.#buffer.length && !final) break;
 
-      if (isRole(word)) events.push({ kind: "speaker", role: word });
-      else if ((DIRECTIVES as readonly string[]).includes(word))
-        events.push({ kind: "directive", name: word as Directive });
+      if (isRole(name)) events.push({ kind: "speaker", role: name });
+      else if ((DIRECTIVES as readonly string[]).includes(name))
+        events.push({ kind: "directive", name: name as Directive });
       else {
         // Not one of ours: speak the word, drop the symbol.
         this.#text(events, word);
@@ -56,4 +64,11 @@ export class StageParser {
     const text = raw.replace(/[*_#]/g, "").replace(/\s+/g, " ");
     if (text) events.push({ kind: "text", text });
   }
+}
+
+/** Models sometimes forget the "@" on a line such as "DEFENDANT He hit me." */
+function addMissingMarkers(text: string): string {
+  return text.replace(/(\n\s*)([A-Z]{4}[A-Za-z]*)/g, (whole, space: string, word: string) =>
+    isRole(word.toUpperCase()) ? `${space}@${word}` : whole,
+  );
 }

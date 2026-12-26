@@ -17,11 +17,23 @@ test("the parser gives the same result however the text is cut", () => {
     events.push(...parser.flush());
     let out = "";
     for (const e of events) out += e.kind === "text" ? e.text : e.kind === "speaker" ? `<${e.role}>` : `!${e.name}`;
-    return out.replace(/\s+/g, " ");
+    return out.replace(/\s+/g, " ").trimStart(); // the call skips leading space
   };
   const whole = run(script.length);
   assert.equal(whole, "!HOLD <JUDGE> Silence. <DEFENDANT> [sighs] He hit me nine. <WITNESS> Twice!");
   for (let size = 1; size < 12; size++) assert.equal(run(size), whole);
+});
+
+test("speaker labels without the @ are still understood", () => {
+  const script = "JUDGE: Quiet.\nDEFENDant We object. The JUDGE frowned.\n@Witness Me too.\nJudges are odd.";
+  for (const size of [1, 3, 100]) {
+    const parser = new StageParser();
+    const events = [];
+    for (let i = 0; i < script.length; i += size) events.push(...parser.push(script.slice(i, i + size)));
+    events.push(...parser.flush());
+    const out = events.map((e) => (e.kind === "text" ? e.text : e.kind === "speaker" ? `<${e.role}>` : "")).join("");
+    assert.equal(out.replace(/\s+/g, " ").trim(), "<JUDGE> Quiet. <DEFENDANT> We object. The JUDGE frowned. <WITNESS> Me too. Judges are odd.");
+  }
 });
 
 test("a trial runs from complaint to verdict and then ends the call", async () => {
