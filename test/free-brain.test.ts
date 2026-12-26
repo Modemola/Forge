@@ -12,10 +12,14 @@ let base = "";
 const http = createServer((req, res) => {
   if (req.url === "/limited") {
     res.writeHead(429).end("quota");
+  } else if (req.url === "/silent") {
+    res.writeHead(200).flushHeaders();
+  } else if (req.url === "/broken") {
+    res.end(`data: ${JSON.stringify({ choices: [{ delta: { content: "@JUDGE I am" } }] })}\n\n`);
   } else if (req.url === "/json") {
     res.end(JSON.stringify({ choices: [{ message: { content: "```json\n" + JSON.stringify(SEALED) + "\n```" } }] }));
   } else {
-    const events = ["@JUDGE ", "Café.", ""].map((content) => `data: ${JSON.stringify({ choices: [{ delta: { content } }] })}\n\n`);
+    const events = ["@JUDGE ", "Café.", ""].map((content) => `data: ${JSON.stringify({ choices: [{ delta: { content }, finish_reason: content ? null : "stop" }] })}\n\n`);
     const bytes = Buffer.from(`${events.join("")}data: [DONE]\n\n`);
     // Cut in odd places, including inside the two bytes of "é".
     const cut = bytes.indexOf(0xc3) + 1;
@@ -44,6 +48,18 @@ test("when one free service hits its limit, the next one answers", async () => {
   const brain = new FallbackBrain([new ProviderBrain(provider("/limited")), new ProviderBrain(provider("/stream"))]);
   assert.equal(await collect(brain.perform(scene, new AbortController().signal)), "@JUDGE Café.");
   console.warn = warn;
+});
+
+test("a service that never starts speaking is skipped", async () => {
+  const warn = console.warn;
+  console.warn = () => {};
+  const brain = new FallbackBrain([new ProviderBrain(provider("/silent"), 50), new ProviderBrain(provider("/stream"))]);
+  assert.equal(await collect(brain.perform(scene, new AbortController().signal)), "@JUDGE Café.");
+  console.warn = warn;
+});
+
+test("a reply that breaks off is reported, not passed off as finished", async () => {
+  await assert.rejects(collect(new ProviderBrain(provider("/broken")).perform(scene, new AbortController().signal)), /broke off/);
 });
 
 test("a ruling is read even when wrapped in a code block", async () => {

@@ -1,7 +1,7 @@
 import type { Brain, Segment, Turn } from "./brain.ts";
 import { VOICES, type Role } from "./cast.ts";
 import {
-  ABANDONED, CARE_CHECK, MISTRIAL, NUDGES, OPENING, TROUBLE,
+  ABANDONED, CARE_CHECK, CUT_SHORT_VERDICT, LOST_THREAD, MISTRIAL, NUDGES, OPENING, TROUBLE,
   direction, soundsSerious, type Line,
 } from "./script.ts";
 import { StageParser } from "./stage-parser.ts";
@@ -91,6 +91,11 @@ export class CourtCall {
     return this.#ended;
   }
 
+  /** True while a reply is still being written. */
+  get busy(): boolean {
+    return this.#generation !== null;
+  }
+
   open(): void {
     this.#say(OPENING);
     this.#listen();
@@ -167,7 +172,7 @@ export class CourtCall {
       this.#failures += 1;
       if (this.trial.care) this.#say(CARE_FALLBACK, turn);
       else if (this.#failures >= 3) return this.#close(MISTRIAL);
-      else if (turn.spoken.length === 0) this.#say(TROUBLE);
+      else this.#say(turn.spoken.length ? LOST_THREAD : TROUBLE, turn.spoken.length ? turn : undefined);
       return this.#listen();
     }
 
@@ -227,7 +232,9 @@ export class CourtCall {
         console.error("Brain failed:", error instanceof Error ? error.message : error);
         this.#finishReply();
         // A verdict that broke off part-way still ends the case.
-        return this.#closing ? "done" : "failed";
+        if (!this.#closing) return "failed";
+        this.#say(CUT_SHORT_VERDICT, turn);
+        return "done";
       }
     } finally {
       clearTimeout(firstWord);

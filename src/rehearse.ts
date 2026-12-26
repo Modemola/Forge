@@ -1,0 +1,77 @@
+/** Runs written cases against the live AI, for judging the comedy: npm run rehearse -- clock knee */
+import { CourtCall } from "./call.ts";
+import { chooseServices } from "./services.ts";
+
+const CASES: Record<string, string[]> = {
+  clock: [
+    "Uh yeah I'm suing my alarm clock, it ruins my life every single morning",
+    "okay it was more like seven times",
+    "that's not fair, I was asleep, I don't even remember hitting it",
+    "I don't know, I changed jobs and I just don't really sleep anymore",
+    "I guess I just want one decent night",
+  ],
+  mondays: [
+    "Mondays. All of them.",
+    "they just come out of nowhere",
+    "okay they come every week but it feels personal",
+    "no comment",
+    "I want them abolished",
+  ],
+  cat: [
+    "I'm suing my cat for emotional neglect. She only sits on me when I'm wearing black.",
+    "I feed her four times a day!",
+    "She has literally never said thank you",
+    "ha, okay, that's true, I do talk to her more than to people",
+    "since I moved here I guess. It's a quiet flat.",
+  ],
+  printer: [
+    "my printer it says it's out of blue ink and I'm printing black and white",
+    "why does it need blue",
+    "I did not threaten it. I raised my voice.",
+    "I needed one page. One. For a visa.",
+    "just let me print",
+  ],
+  boss: ["I want to sue my boss Kevin, he's an idiot", "fine, his emails then, the eleven pm ones", "he puts per my last email", "I answer them, yeah, in bed", "I'd like my evenings back"],
+};
+
+const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+const services = chooseServices();
+console.log(`Using ${services.name}`);
+const chosen = process.argv.slice(2);
+
+for (const name of chosen.length ? chosen : Object.keys(CASES)) {
+  console.log(`\n===== ${name} =====`);
+  let decided = false;
+  let ruling: Promise<unknown> = Promise.resolve(null);
+  let firstWord = 0;
+  let last = Date.now();
+  const call = new CourtCall({
+    send: (message) => {
+      last = Date.now();
+      if (message.type === "text" && !firstWord) firstWord = last;
+    },
+    brain: services.brain,
+    onVerdict: (turns) => {
+      decided = true;
+      ruling = services.judgeRuling(turns).catch((error) => String(error));
+    },
+    timing: { msPerChar: 0, settleMs: 50, silenceMs: 600_000 },
+  });
+  call.open();
+  for (const line of CASES[name] ?? []) {
+    if (decided || call.ended) break;
+    firstWord = 0;
+    const asked = Date.now();
+    console.log(`\nCALLER: ${line}`);
+    call.handle({ type: "prompt", voicePrompt: line, last: true });
+    while (!firstWord || call.busy) await wait(50);
+    const done = last;
+    const turn = call.turns.at(-1)!;
+    const words = turn.spoken.map((s) => s.text).join(" ").split(/\s+/).length;
+    for (const speech of turn.spoken) console.log(`  ${speech.role}: ${speech.text.trim()}`);
+    console.log(`  (${firstWord - asked} ms to first word, ${done - asked} ms in all, ${words} words)`);
+    await wait(Number(process.env.REHEARSE_PAUSE_MS) || 4_000);
+  }
+  console.log("\nCARD:", await ruling);
+  call.dispose();
+}

@@ -12,6 +12,7 @@
     "start": "node src/server.ts",
     "dev": "node --watch --env-file-if-exists=.env src/server.ts",
     "sim": "node --env-file-if-exists=.env src/sim.ts",
+    "rehearse": "node --env-file-if-exists=.env src/rehearse.ts",
     "test": "node --test test/*.test.ts",
     "typecheck": "tsc --noEmit"
   },

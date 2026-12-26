@@ -20,7 +20,7 @@ const KEEP_MS = 60 * 24 * 60 * 60 * 1000;
 
 const FIELDS = ["title", "charge", "winner", "reason", "sentence", "quote", "quoteBy"] as const;
 
-const SCHEMA = {
+export const SCHEMA = {
   type: "object",
   additionalProperties: false,
   required: [...FIELDS],
@@ -30,7 +30,7 @@ const SCHEMA = {
     winner: { type: "string", enum: ["plaintiff", "defendant"] },
     reason: { type: "string", description: "The judge's reason, one sentence" },
     sentence: { type: "string", description: "The sentence handed down, one sentence" },
-    quote: { type: "string", description: "The funniest line of the trial, word for word, under 25 words" },
+    quote: { type: "string", description: "The funniest line of the trial, word for word, under 25 words. Never a gentle or sincere line" },
     quoteBy: { type: "string", description: 'Who said it, such as "The alarm clock"' },
   },
 };

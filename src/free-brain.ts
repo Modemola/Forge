@@ -1,5 +1,5 @@
 import type { Brain, Scene, Turn } from "./brain.ts";
-import { parseRuling, RULING_FIELDS, RULING_PROMPT, transcript, type Ruling } from "./ruling.ts";
+import { parseRuling, RULING_FIELDS, RULING_PROMPT, SCHEMA, transcript, type Ruling } from "./ruling.ts";
 import { SYSTEM_PROMPT } from "./script.ts";
 
 /** A service with a chat completions endpoint, such as Gemini or Groq. */
@@ -10,12 +10,15 @@ type ChatMessage = { role: "system" | "user" | "assistant"; content: string };
 export function freeProviders(env: NodeJS.ProcessEnv = process.env): Provider[] {
   const providers: Provider[] = [];
   if (env.GEMINI_API_KEY) {
-    providers.push({
-      name: "Gemini",
-      url: "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
-      key: env.GEMINI_API_KEY,
-      model: env.GEMINI_MODEL || "gemini-flash-lite-latest",
-    });
+    // Free models are often overloaded, so a second one stands by.
+    for (const model of (env.GEMINI_MODELS || "gemini-flash-lite-latest,gemini-3.1-flash-lite").split(",")) {
+      providers.push({
+        name: "Gemini",
+        url: "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+        key: env.GEMINI_API_KEY,
+        model: model.trim(),
+      });
+    }
   }
   if (env.GROQ_API_KEY) {
     providers.push({
@@ -68,16 +71,32 @@ async function request(provider: Provider, body: object, signal: AbortSignal): P
 
 export class ProviderBrain implements Brain {
   #provider: Provider;
+  #firstWordMs: number;
 
-  constructor(provider: Provider) {
+  constructor(provider: Provider, firstWordMs = 3_000) {
     this.#provider = provider;
+    this.#firstWordMs = firstWordMs;
   }
 
   async *perform(scene: Scene, signal: AbortSignal): AsyncIterable<string> {
+    const slow = new AbortController();
+    const timer = setTimeout(
+      () => slow.abort(new Error(`${this.#provider.model} took too long to start`)),
+      this.#firstWordMs,
+    );
+    try {
+      yield* this.#stream(scene, AbortSignal.any([signal, slow.signal]), () => clearTimeout(timer));
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async *#stream(scene: Scene, signal: AbortSignal, onFirstWord: () => void): AsyncIterable<string> {
     const response = await request(this.#provider, { stream: true, messages: toChat(scene.turns) }, signal);
     const decoder = new TextDecoder();
     let buffer = "";
     let spoke = false;
+    let finish: string | undefined;
     for await (const bytes of response.body!) {
       buffer += decoder.decode(bytes, { stream: true });
       const lines = buffer.split("\n");
@@ -86,14 +105,20 @@ export class ProviderBrain implements Brain {
         if (!line.startsWith("data:")) continue;
         const data = line.slice(5).trim();
         if (data === "[DONE]") break;
-        const text = JSON.parse(data).choices?.[0]?.delta?.content;
+        const event = JSON.parse(data);
+        if (event.error) throw new Error(`${this.#provider.model}: ${event.error.message}`);
+        const choice = event.choices?.[0];
+        finish = choice?.finish_reason ?? finish;
+        const text = choice?.delta?.content;
         if (text) {
+          if (!spoke) onFirstWord();
           spoke = true;
           yield text;
         }
       }
     }
-    if (!spoke) throw new Error(`${this.#provider.name} returned no text`);
+    if (!spoke) throw new Error(`${this.#provider.model} returned no text`);
+    if (finish !== "stop") throw new Error(`${this.#provider.model} broke off (${finish ?? "no finish reason"})`);
   }
 }
 
@@ -127,18 +152,19 @@ export class FallbackBrain implements Brain {
 
 export async function writeFreeRuling(turns: Turn[], providers: Provider[]): Promise<Ruling> {
   let failure: unknown = new Error("No AI service is configured");
-  for (const provider of providers) {
+  // The caller is not waiting on the line for this, so go round twice.
+  for (const provider of [...providers, ...providers]) {
     try {
       const response = await request(
         provider,
         {
-          response_format: { type: "json_object" },
+          response_format: { type: "json_schema", json_schema: { name: "ruling", strict: true, schema: SCHEMA } },
           messages: [
             { role: "system", content: `${RULING_PROMPT}\n\nReply with one JSON object with these string fields:\n${RULING_FIELDS}` },
             { role: "user", content: `<transcript>\n${transcript(turns).replace(/[<>]/g, " ")}\n</transcript>` },
           ],
         },
-        AbortSignal.timeout(30_000),
+        AbortSignal.timeout(12_000),
       );
       const reply = (await response.json()) as { choices?: { message?: { content?: string } }[] };
       const text = reply.choices?.[0]?.message?.content ?? "";

@@ -194,3 +194,18 @@ test("stage directions follow the caller as system messages", () => {
 test("an incomplete ruling is rejected", () => {
   assert.throws(() => parseRuling('{"title":"x"}'), /charge/);
 });
+
+test("the judge covers for a line that breaks off", async () => {
+  const quiet = console.error;
+  console.error = () => {};
+  const broken = async function* () {
+    yield "@WITNESS I am full of ";
+    yield "black";
+    throw new Error("cut off");
+  };
+  const { call, sent, say } = start(new FakeBrain(broken));
+  say("My cat never says thank you");
+  await until(() => heard(sent).at(-1)!.includes("lost the thread"));
+  console.error = quiet;
+  call.dispose();
+});
