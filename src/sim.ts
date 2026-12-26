@@ -26,6 +26,7 @@ function show(message: Outbound): void {
     fresh = message.last;
     if (message.last) process.stdout.write("\n");
   }
+  if (message.type === "play") console.log(`(${message.source})`);
   if (message.type === "end") {
     input.close();
     void filing;
@@ -43,7 +44,9 @@ const call = new CourtCall({
     );
   },
   // Text appears at once, so there is no audio to wait for.
-  timing: { msPerChar: 0, silenceMs: 120_000, settleMs: 50 },
+  soundUrl: (sound) => sound,
+  onRemember: () => console.log("(The court will remember this caller.)"),
+  timing: { msPerChar: 0, silenceMs: 120_000, settleMs: 50, answerMs: 60_000 },
 });
 call.open();
 

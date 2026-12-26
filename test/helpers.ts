@@ -58,7 +58,7 @@ export function start(brain: Brain, options: Partial<CallOptions> = {}) {
     send: (message) => sent.push(message),
     brain,
     ...options,
-    timing: { msPerChar: 0, settleMs: 10, silenceMs: 60_000, careSilenceMs: 60_000, ...options.timing },
+    timing: { msPerChar: 0, settleMs: 10, silenceMs: 60_000, careSilenceMs: 60_000, answerMs: 40, ...options.timing },
   });
   call.open();
   const say = (text: string) => call.handle({ type: "prompt", voicePrompt: text, last: true });

@@ -1,6 +1,7 @@
 /** Runs written cases against the live AI, for judging the comedy: npm run rehearse -- clock knee */
 import { CourtCall } from "./call.ts";
 import { chooseServices } from "./services.ts";
+import type { Twist } from "./trial.ts";
 
 const CASES: Record<string, string[]> = {
   clock: [
@@ -45,6 +46,21 @@ const CASES: Record<string, string[]> = {
     "My lord na ordinary bathroom slippers o, e no really heavy like that. Bi like them Dey connive against me",
     "My lord e don reach 3 weeks since I sleep well o",
   ],
+  battery: [
+    "I'm suing iPhone battery",
+    "My lord I no Dey run anything, na only WhatsApp",
+    "My lord na only two voice notes I send o",
+    "My lord na network dey add join, I no talk reach that",
+    "My lord I want battery wey go last till night",
+  ],
+  // This caller has a good case and argues it well, so the court should be able to lose.
+  umbrella: [
+    "I'm suing my umbrella, it turned inside out the first time it ever rained",
+    "it was a light drizzle, there was no wind at all, and I had it for one day",
+    "I kept the receipt and the label, and the label says stormproof",
+    "I held it exactly the way the picture on the label shows",
+    "I just want it to admit it is not stormproof",
+  ],
   toilet: [
     "Public toilets, for being so messed up",
     "I paid to enter and there was no water",
@@ -72,12 +88,14 @@ for (const name of chosen.length ? chosen : Object.keys(CASES)) {
       if (message.type === "text" && !firstWord) firstWord = last;
     },
     brain: services.brain,
+    ...(process.env.TWIST && { twist: process.env.TWIST as Twist }),
     onVerdict: (turns) => {
       decided = true;
       ruling = services.judgeRuling(turns).catch((error) => String(error));
     },
     timing: { msPerChar: 0, settleMs: 50, silenceMs: 600_000 },
   });
+  console.log(`(twist: ${call.trial.twist}, a tie goes to the ${call.trial.tie})`);
   call.open();
   for (const line of CASES[name] ?? []) {
     if (decided || call.ended) break;

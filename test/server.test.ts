@@ -8,6 +8,7 @@ import twilio from "twilio";
 import { WebSocket } from "ws";
 import { ScriptedBrain } from "../src/brain.ts";
 import type { Outbound } from "../src/call.ts";
+import { MemoryStore } from "../src/memory.ts";
 import { RulingStore, SEALED } from "../src/ruling.ts";
 import { createCourt } from "../src/server.ts";
 import { until, wait } from "./helpers.ts";
@@ -15,15 +16,17 @@ import { until, wait } from "./helpers.ts";
 const TOKEN = "test-token";
 const HOST = "court.example.com";
 let dir: string;
+let memories: MemoryStore;
 let port: number;
 let court: ReturnType<typeof createCourt>;
 
 before(async () => {
   dir = await mkdtemp(join(tmpdir(), "court-"));
+  memories = new MemoryStore("secret", join(dir, "memories"));
   court = createCourt({
     publicHost: HOST, phone: "+1 555 010 0199", authToken: TOKEN, maxCalls: 2, maxPerNumber: 2,
-    brain: new ScriptedBrain(), store: new RulingStore(dir),
-    judgeRuling: async () => ({ ...SEALED, title: "<b>Clock</b>" }),
+    brain: new ScriptedBrain(), store: new RulingStore(join(dir, "rulings")), memories,
+    judgeRuling: async () => ({ ...SEALED, title: "<b>Clock</b>", memory: "You again. The clock sends its regards." }),
   });
   await new Promise<void>((resolve) => court.http.listen(0, resolve));
   port = (court.http.address() as AddressInfo).port;
@@ -47,13 +50,13 @@ function ring(from: string, signature?: string) {
   });
 }
 
-function connect(sessionId: string) {
+function connect(sessionId: string, from = "") {
   const ws = new WebSocket(`ws://localhost:${port}/court`, {
     headers: { "x-twilio-signature": sign(`wss://${HOST}/court`) },
   });
   const sent: Outbound[] = [];
   ws.on("message", (data) => sent.push(JSON.parse(String(data))));
-  ws.on("open", () => ws.send(JSON.stringify({ type: "setup", sessionId })));
+  ws.on("open", () => ws.send(JSON.stringify({ type: "setup", sessionId, from })));
   const say = (voicePrompt: string) => ws.send(JSON.stringify({ type: "prompt", voicePrompt, last: true }));
   return { ws, sent, say };
 }
@@ -97,7 +100,7 @@ test("a dropped connection picks the same trial back up", async () => {
   await until(() => !court.live.has("VX1"));
   await until(() => call!.ended);
   await wait(50);
-  assert.equal((await readdir(dir)).length, 0, "an unfinished trial leaves no record");
+  assert.equal((await readdir(join(dir, "rulings"))).length, 0, "an unfinished trial leaves no record");
 });
 
 test("a verdict files a ruling that opens by case number, with text escaped", async () => {
@@ -109,7 +112,7 @@ test("a verdict files a ruling that opens by case number, with text escaped", as
     await wait(30);
   }
   await until(() => sent.some((m) => m.type === "text" && m.token.includes("Your ruling is case")));
-  const [file] = await readdir(dir);
+  const [file] = await readdir(join(dir, "rulings"));
   const id = file!.slice(0, 6);
   await wait(50);
   const html = await (await fetch(`http://localhost:${port}/ruling?id=${id.slice(0, 3)}-${id.slice(3)}`)).text();
@@ -117,4 +120,54 @@ test("a verdict files a ruling that opens by case number, with text escaped", as
   assert.ok(!html.includes("<b>Clock"));
   assert.equal((await fetch(`http://localhost:${port}/ruling?id=../../etc`)).status, 404);
   ws.close(1000);
+});
+
+async function playOut(session: ReturnType<typeof connect>, id: string) {
+  await until(() => session.sent.length > 0);
+  for (let turn = 0; turn < 5; turn++) {
+    session.say("Guilty");
+    await until(() => (court.live.get(id)?.turns[turn]?.spoken.length ?? 0) >= 2);
+    await wait(30);
+  }
+}
+const spoken = (sent: Outbound[]) => sent.map((m) => (m.type === "text" ? m.token : "")).join("");
+
+test("a caller is remembered only after saying yes, and can be forgotten", async () => {
+  const phone = "+15550100077";
+  const key = memories.key(phone)!;
+
+  const no = connect("VX3", phone);
+  await playOut(no, "VX3");
+  await until(() => spoken(no.sent).includes("Yes, or no?"));
+  no.say("No, please don't");
+  await until(() => spoken(no.sent).includes("Then we never met"));
+  await wait(30);
+  assert.equal(await memories.get(key), null);
+  no.ws.close(1000);
+
+  const yes = connect("VX4", phone);
+  await playOut(yes, "VX4");
+  await until(() => spoken(yes.sent).includes("Yes, or no?"));
+  yes.say("Yes o, no wahala");
+  await until(() => spoken(yes.sent).includes("It's in the file"));
+  await wait(50);
+  assert.equal((await memories.get(key))!.visits, 1);
+  assert.ok(!JSON.stringify(await readdir(join(dir, "memories"))).includes("5550100077"), "the number is not in the file name");
+  yes.ws.close(1000);
+
+  const again = connect("VX5", phone);
+  await until(() => spoken(again.sent).includes("You again. The clock sends its regards."));
+  again.say("Forget me");
+  await until(() => spoken(again.sent).includes("Your file is gone"));
+  await wait(30);
+  assert.equal(await memories.get(key), null);
+  again.ws.close(1000);
+});
+
+test("sounds are served, and withheld numbers are never remembered", async () => {
+  const res = await fetch(`http://localhost:${port}/sounds/gavel.wav`);
+  assert.equal(res.headers.get("content-type"), "audio/wav");
+  assert.equal(Buffer.from(await res.arrayBuffer()).subarray(0, 4).toString(), "RIFF");
+  assert.equal((await fetch(`http://localhost:${port}/sounds/constructor.wav`)).status, 404);
+  assert.equal(memories.key("anonymous"), null);
 });

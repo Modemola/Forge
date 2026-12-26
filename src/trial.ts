@@ -1,5 +1,14 @@
 export type Phase = "testimony" | "cross" | "surprise" | "heart" | "verdict";
 
+/** What happens in the middle of the trial, so that no two calls go the same way. */
+export const TWISTS = ["witness", "turncoat", "countersuit", "judge", "settlement"] as const;
+export type Twist = (typeof TWISTS)[number];
+
+export function pickTwist(avoid?: Twist): Twist {
+  const choices = TWISTS.filter((twist) => twist !== avoid);
+  return choices[Math.floor(Math.random() * choices.length)]!;
+}
+
 const ORDER: Phase[] = ["testimony", "cross", "surprise", "heart", "verdict"];
 const MAX_HOLDS = 2;
 /** After this long we go straight to the verdict, so a call stays near three minutes. */
@@ -13,7 +22,13 @@ export class Trial {
   care = false;
   readonly startedAt: number;
 
-  constructor(now = Date.now()) {
+  readonly twist: Twist;
+  /** Who wins if the arguments are too close to call. */
+  readonly tie: "plaintiff" | "defendant";
+
+  constructor(now = Date.now(), twist: Twist = "witness", tie: "plaintiff" | "defendant" = "plaintiff") {
+    this.twist = twist;
+    this.tie = tie;
     this.startedAt = now;
   }
 

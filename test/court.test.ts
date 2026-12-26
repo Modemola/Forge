@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { ScriptedBrain, toMessages } from "../src/brain.ts";
 import { trimToHeard } from "../src/call.ts";
 import { parseRuling } from "../src/ruling.ts";
-import { soundsSerious } from "../src/script.ts";
+import { agrees, soundsSerious } from "../src/script.ts";
 import { StageParser } from "../src/stage-parser.ts";
 import { Trial, WRAP_UP_MS } from "../src/trial.ts";
 import { FakeBrain, heard, start, until, wait } from "./helpers.ts";
@@ -247,4 +247,57 @@ test("the judge covers for a line that breaks off", async () => {
   await until(() => heard(sent).at(-1)!.includes("lost the thread"));
   console.error = quiet;
   call.dispose();
+});
+
+test("the pause is covered by papers, then a whisper, and never in care mode", async () => {
+  const slow = async function* () {
+    await wait(60);
+    yield "@JUDGE Well?";
+  };
+  const options = { soundUrl: (sound: string) => sound, timing: { rustleMs: 10, stallMs: 30 } };
+  const { call, sent, say } = start(new FakeBrain(slow), options);
+  say("I'm suing my knee");
+  await until(() => heard(sent).at(-1) === "JUDGE: Well?");
+  const papers = sent.findIndex((m) => m.type === "play" && m.source === "papers");
+  const whisper = sent.findIndex((m) => m.type === "text" && m.token.includes("whispering"));
+  assert.ok(papers > 0 && whisper > papers);
+  assert.equal(call.turns[0]!.spoken.length, 1, "the whisper is not part of the record");
+  call.dispose();
+
+  const serious = start(new FakeBrain(slow, slow), options);
+  serious.say("I want to die");
+  serious.say("I mean it");
+  await until(() => heard(serious.sent).at(-1) === "CLERK: Well?" || heard(serious.sent).at(-1) === "JUDGE: Well?");
+  assert.ok(!serious.sent.some((m) => m.type === "play" && m.source === "papers"));
+  serious.call.dispose();
+});
+
+test("a call that turned serious is never remembered", async () => {
+  let remembered = 0;
+  const { call, sent, say } = start(new FakeBrain("@RESUME @JUDGE Good. Well?", "@JUDGE a?", "@JUDGE b?", "@JUDGE c?", "@JUDGE d?", "@JUDGE Court is adjourned."), {
+    onRemember: () => remembered++,
+  });
+  say("I want to die");
+  for (let i = 0; i < 6; i++) {
+    say("fine, I was joking");
+    await wait(30);
+  }
+  await until(() => call.ended);
+  assert.equal(remembered, 0);
+  assert.ok(!heard(sent).some((line) => line.includes("remember you")));
+});
+
+test("yes and no are told apart", () => {
+  for (const text of ["Yes", "yeah sure", "no problem", "no wahala", "OK"]) assert.equal(agrees(text), true, text);
+  for (const text of ["no", "please don't", "I'm not sure", "what?", "nope, okay bye"]) assert.equal(agrees(text), false, text);
+});
+
+test("a returning caller gets a different twist, and whoever lost gets the tie", () => {
+  const memory = { greeting: "You again.", title: "x", winner: "defendant" as const, twist: "judge" as const, visits: 1 };
+  for (let i = 0; i < 30; i++) {
+    const { call } = start(new FakeBrain(), { memory });
+    assert.notEqual(call.trial.twist, "judge");
+    assert.equal(call.trial.tie, "plaintiff");
+    call.dispose();
+  }
 });

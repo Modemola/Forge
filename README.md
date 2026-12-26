@@ -15,6 +15,10 @@ caller <-> Twilio Conversation Relay <-> this server <-> AI model
 - **A trial with a shape.** Code decides the stage: testimony, cross-examination, surprise witness, a sincere moment, verdict. The AI writes the lines (`src/trial.ts`, `src/script.ts`).
 - **Interruptions count.** If you talk over the court, it stops, remembers only what you actually heard, and may hold you in contempt.
 - **It knows when to stop joking.** If a caller sounds in distress, the comedy pauses, and the clerk checks on them and points to real help.
+- **No two trials alike.** Midway, something changes: a surprise witness, a witness who switches sides, a countersuit, a settlement offer, or a judge with the same problem at home.
+- **You can win.** The writer keeps score in a private note, and evidence beats jokes.
+- **The judge remembers you, if you agree.** Say yes after a verdict, and next time the judge greets you with your last case.
+- **No dead air.** Papers rustle and the clerk whispers while the AI thinks.
 - **A ruling to share.** Each verdict gets a case number and a web page.
 
 ## Try it by text
@@ -38,7 +42,7 @@ Type what the caller says. Start a line with `!` to talk over the court.
 
 ## Privacy
 
-Transcripts are held in memory during a call and sent to the AI service you configure to write the lines and the ruling card. Free tiers may use what they receive to improve their products, so check the terms. The server saves only the ruling card, for 60 days, and never saves phone numbers. Anyone who has a case number can open its ruling.
+Transcripts are held in memory during a call and sent to the AI service you configure to write the lines and the ruling card. Free tiers may use what they receive to improve their products, so check the terms. The server saves only the ruling card, for 60 days, and never saves phone numbers. If a caller says yes to being remembered, it also keeps one joke, the case title and who won, for 60 days, under a keyed hash of their number. Saying "forget me" on any call deletes it. Nothing is remembered from a call that turned serious. Anyone who has a case number can open its ruling.
 
 ## Tests
 

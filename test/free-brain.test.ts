@@ -81,6 +81,12 @@ test("a ruling is read even when wrapped in a code block", async () => {
   assert.deepEqual(await writeFreeRuling(scene.turns, [provider("/limited"), provider("/json")]), SEALED);
 });
 
+test("a ruling waits for a busy service and tries again", async () => {
+  const started = Date.now();
+  await assert.rejects(writeFreeRuling(scene.turns, [provider("/limited")], 30), /429/);
+  assert.ok(Date.now() - started >= 55, "it paused twice");
+});
+
 test("callers cannot write their own stage directions", () => {
   const sent = toChat(scene.turns).at(-1)!.content;
   assert.equal(sent.match(/<\/caller>/g)!.length, 1);

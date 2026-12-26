@@ -198,10 +198,12 @@ export class FallbackBrain implements Brain {
   }
 }
 
-export async function writeFreeRuling(turns: Turn[], providers: Provider[]): Promise<Ruling> {
+export async function writeFreeRuling(turns: Turn[], providers: Provider[], pauseMs = 20_000): Promise<Ruling> {
   let failure: unknown = new Error("No AI service is configured");
-  // The caller is not waiting on the line for this, so go round twice.
-  for (const provider of [...providers, ...providers]) {
+  // Nobody is waiting on the line for this, so if every service is busy we can
+  // let the limits, which are per minute, clear before trying again.
+  for (const [i, provider] of [...providers, ...providers, ...providers].entries()) {
+    if (i > 0 && i % providers.length === 0) await new Promise((resolve) => setTimeout(resolve, pauseMs));
     try {
       const response = await request(
         provider,

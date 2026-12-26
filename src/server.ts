@@ -8,6 +8,8 @@ import { CourtCall, type Inbound, type Outbound } from "./call.ts";
 import { VOICES } from "./cast.ts";
 import { escape, homePage, missingPage, rulingPage } from "./pages.ts";
 import { RulingStore, SEALED, type Ruling } from "./ruling.ts";
+import { MemoryStore } from "./memory.ts";
+import { SOUNDS, type Sound } from "./sounds.ts";
 import { BUSY, type Line } from "./script.ts";
 import { chooseServices } from "./services.ts";
 
@@ -21,6 +23,8 @@ export type ServerConfig = {
   brain: Brain;
   judgeRuling: (turns: Turn[]) => Promise<Ruling>;
   store: RulingStore;
+  /** Without this, callers are never asked and never remembered. */
+  memories: MemoryStore | null;
 };
 
 const RECONNECT_MS = 20_000;
@@ -36,7 +40,7 @@ function farewell(id: string, host: string): Line[] {
 }
 
 export function createCourt(config: ServerConfig) {
-  const { publicHost, store } = config;
+  const { publicHost, store, memories } = config;
   const live = new Map<string, CourtCall>();
   const reconnects = new Map<string, NodeJS.Timeout>();
   const salt = randomBytes(16);
@@ -91,6 +95,12 @@ export function createCourt(config: ServerConfig) {
     if (req.method !== "GET") return reply(res, 405, "text/plain", "Method not allowed");
     if (url.pathname === "/") return reply(res, 200, "text/html", homePage(config.phone));
     if (url.pathname === "/health") return reply(res, 200, "text/plain", "ok");
+    const sound = /^\/sounds\/(\w+)\.wav$/.exec(url.pathname)?.[1];
+    if (sound && Object.hasOwn(SOUNDS, sound)) {
+      res.writeHead(200, { "content-type": "audio/wav", "cache-control": "public, max-age=86400" });
+      res.end(SOUNDS[sound as Sound]);
+      return;
+    }
     if (url.pathname === "/ruling") {
       const stored = await store.get((url.searchParams.get("id") ?? "").replace(/\D/g, ""));
       return stored
@@ -120,7 +130,7 @@ export function createCourt(config: ServerConfig) {
     };
 
     ws.on("message", (data) => {
-      let message: Inbound & { sessionId?: string };
+      let message: Inbound & { sessionId?: string; from?: string };
       try {
         message = JSON.parse(String(data));
       } catch {
@@ -137,7 +147,7 @@ export function createCourt(config: ServerConfig) {
         call.attach(send);
         return;
       }
-      void begin(sessionId, send).then((started) => {
+      void begin(sessionId, message.from ?? "", send).then((started) => {
         call = started;
         if (ws.readyState !== ws.OPEN) hangUp();
       }, (error) => {
@@ -166,29 +176,43 @@ export function createCourt(config: ServerConfig) {
     ws.on("error", (error) => console.warn("Socket error:", error.message));
   }
 
-  async function begin(sessionId: string, send: (message: Outbound) => void): Promise<CourtCall> {
+  async function begin(sessionId: string, from: string, send: (message: Outbound) => void): Promise<CourtCall> {
     const id = await store.reserve();
-    let decided = false;
+    const key = memories?.key(from) ?? null;
+    const memory = key ? await memories!.get(key) : null;
+    let ruling: Promise<Ruling> | null = null;
     const call = new CourtCall({
       send,
       brain: config.brain,
       farewell: farewell(id, publicHost),
+      soundUrl: (sound) => `https://${publicHost}/sounds/${sound}.wav`,
       onVerdict: (turns) => {
-        decided = true;
-        config
-          .judgeRuling(turns)
-          .catch((error) => {
-            console.error("Ruling failed:", error instanceof Error ? error.message : error);
-            return SEALED;
-          })
-          .then((ruling) => store.save(id, ruling))
+        ruling = config.judgeRuling(turns).catch((error) => {
+          console.error("Ruling failed:", error instanceof Error ? error.message : error);
+          return SEALED;
+        });
+        ruling
+          .then((card) => store.save(id, card))
           .catch((error) => console.error("Could not save the ruling:", error));
       },
+      ...(memory && { memory }),
+      ...(key && {
+        onRemember: () => {
+          ruling
+            ?.then((card) => {
+              if (card === SEALED) return;
+              const { title, winner, memory: greeting } = card;
+              return memories!.save(key, { greeting, title, winner, twist: call.trial.twist, visits: (memory?.visits ?? 0) + 1 });
+            })
+            .catch((error) => console.error("Could not remember the caller:", error));
+        },
+        onForget: () => void memories!.forget(key),
+      }),
     });
     const dispose = call.dispose.bind(call);
     call.dispose = () => {
       dispose();
-      if (!decided) void store.discard(id);
+      if (!ruling) void store.discard(id);
     };
     live.set(sessionId, call);
     call.open();
@@ -230,8 +254,11 @@ function main(): void {
   }
   console.log(`The court is using ${services.name}`);
   const store = new RulingStore();
-  void store.purge();
-  setInterval(() => void store.purge(), 24 * 60 * 60 * 1000).unref();
+  // Development has no secret to protect phone numbers with, so it remembers nobody.
+  const memories = authToken ? new MemoryStore(authToken) : null;
+  const purge = () => void Promise.all([store.purge(), memories?.purge()]);
+  purge();
+  setInterval(purge, 24 * 60 * 60 * 1000).unref();
   createCourt({
     publicHost: process.env.PUBLIC_HOST || `localhost:${port}`,
     phone: process.env.PHONE_NUMBER || "",
@@ -241,6 +268,7 @@ function main(): void {
     brain: services.brain,
     judgeRuling: services.judgeRuling,
     store,
+    memories,
   }).http.listen(port, () => console.log(`Court is in session on port ${port}`));
 }
 

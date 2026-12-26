@@ -1,16 +1,19 @@
 import type { Brain, Segment, Turn } from "./brain.ts";
 import { VOICES, type Role } from "./cast.ts";
 import {
-  ABANDONED, CARE_CHECK, CUT_SHORT_VERDICT, LOST_THREAD, MISTRIAL, NUDGES, OPENING, TROUBLE,
-  direction, soundsSerious, type Line,
+  ABANDONED, ASK_TO_REMEMBER, CARE_CHECK, CUT_SHORT_VERDICT, FORGOTTEN, LOST_THREAD, MISTRIAL, NOT_REMEMBERED, NUDGES, OPENING, REMEMBERED, STALLING, TROUBLE,
+  agrees, asksToBeForgotten, direction, soundsSerious, welcomeBack, type Line,
 } from "./script.ts";
 import { StageParser } from "./stage-parser.ts";
-import { Trial, type Phase } from "./trial.ts";
+import type { Memory } from "./memory.ts";
+import type { Sound } from "./sounds.ts";
+import { pickTwist, Trial, type Phase, type Twist } from "./trial.ts";
 
 /** Messages we send to Conversation Relay. */
 export type Outbound =
   | { type: "text"; token: string; last: boolean; interruptible: boolean }
   | { type: "config"; language: { ttsProvider: "ElevenLabs"; voice: string } }
+  | { type: "play"; source: string; loop: 1; preemptible: boolean; interruptible: boolean }
   | { type: "end" };
 
 /** The messages from Conversation Relay that we act on. */
@@ -31,6 +34,14 @@ export type CallOptions = {
   onVerdict?: (turns: Turn[]) => void;
   /** Spoken after the verdict, such as where to find the ruling. */
   farewell?: Line[];
+  /** What we kept from last time, if the caller agreed to that. */
+  memory?: Memory;
+  /** Set when this caller can be remembered. Called only with their agreement. */
+  onRemember?: () => void;
+  onForget?: () => void;
+  /** Where Twilio can fetch each sound. Without it, the court is silent. */
+  soundUrl?: (sound: Sound) => string;
+  twist?: Twist;
   timing?: Partial<Timing>;
 };
 
@@ -41,6 +52,10 @@ type Timing = {
   settleMs: number;
   firstWordMs: number;
   maxCallMs: number;
+  /** How long to think before the papers rustle, and before somebody speaks. */
+  rustleMs: number;
+  stallMs: number;
+  answerMs: number;
 };
 
 const TIMING: Timing = {
@@ -50,10 +65,13 @@ const TIMING: Timing = {
   settleMs: 1_200,
   firstWordMs: 10_000,
   maxCallMs: 8 * 60_000,
+  rustleMs: 900,
+  stallMs: 4_000,
+  answerMs: 7_000,
 };
 
 export class CourtCall {
-  readonly trial = new Trial();
+  readonly trial: Trial;
   readonly turns: Turn[] = [];
 
   #options: CallOptions;
@@ -70,6 +88,11 @@ export class CourtCall {
   #nudges = 0;
   #closing = false;
   #ended = false;
+  /** Waiting for the caller to say whether we may remember them. */
+  #asking = false;
+  #cared = false;
+  #forgotten = false;
+  #stalls = 0;
 
   #playUntil = 0;
   #speaking = false;
@@ -80,6 +103,10 @@ export class CourtCall {
 
   constructor(options: CallOptions) {
     this.#options = options;
+    const { memory } = options;
+    // Whoever lost last time gets the benefit of the doubt.
+    const tie = memory ? (memory.winner === "plaintiff" ? "defendant" : "plaintiff") : Math.random() < 0.5 ? "plaintiff" : "defendant";
+    this.trial = new Trial(Date.now(), options.twist ?? pickTwist(memory?.twist), tie);
     this.#send = options.send;
     this.#timing = { ...TIMING, ...options.timing };
     this.#limit = setTimeout(() => {
@@ -97,7 +124,8 @@ export class CourtCall {
   }
 
   open(): void {
-    this.#say(OPENING);
+    this.#play("gavel");
+    this.#say(this.#options.memory ? welcomeBack(this.#options.memory) : OPENING);
     this.#listen();
   }
 
@@ -135,9 +163,23 @@ export class CourtCall {
   // The conversation
 
   async #respond(said: string): Promise<void> {
+    if (this.#asking) {
+      this.#asking = false;
+      if (!soundsSerious(said)) return this.#remember(agrees(said));
+      this.#closing = false;
+    }
     if (this.#closing) return;
     this.#stopWaiting();
     this.#nudges = 0;
+
+    if (this.#options.onForget && asksToBeForgotten(said)) {
+      this.#generation?.abort();
+      this.#generation = null;
+      this.#forgotten = true;
+      this.#options.onForget();
+      this.#say(FORGOTTEN);
+      return this.#listen();
+    }
 
     // The caller carried on before we answered, so treat it as one statement.
     this.#generation?.abort();
@@ -150,6 +192,7 @@ export class CourtCall {
 
     if (!this.trial.care && soundsSerious(said)) {
       this.trial.care = true;
+      this.#cared = true;
       const turn: Turn = { caller: said, cue: direction(this.trial, "testimony", null), spoken: [] };
       this.turns.push(turn);
       this.#say(CARE_CHECK, turn);
@@ -158,7 +201,7 @@ export class CourtCall {
     }
 
     const phase = this.trial.phase();
-    const turn: Turn = { caller: said, cue: direction(this.trial, phase, this.#cutOff), spoken: [] };
+    const turn: Turn = { caller: said, cue: direction(this.trial, phase, this.#cutOff, this.#forgotten ? undefined : this.#options.memory), spoken: [] };
     this.#cutOff = null;
     this.turns.push(turn);
 
@@ -178,10 +221,35 @@ export class CourtCall {
 
     this.#failures = 0;
     if (this.#closing) {
+      this.#play("gavel");
       this.#options.onVerdict?.(this.turns);
-      return this.#close(this.#options.farewell ?? []);
+      return this.#afterVerdict();
     }
     this.#listen();
+  }
+
+  #afterVerdict(): void {
+    const { memory, onRemember, farewell = [] } = this.#options;
+    // Nothing is kept from a call that turned serious.
+    if (!onRemember || this.#cared || this.#forgotten) return this.#close(farewell);
+    if (memory) {
+      onRemember();
+      return this.#close(farewell);
+    }
+    this.#interruptible = true;
+    this.#say(ASK_TO_REMEMBER);
+    this.#asking = true;
+    this.#whenQuiet(() => {
+      this.#waiting = setTimeout(() => {
+        this.#asking = false;
+        this.#remember(false);
+      }, this.#timing.answerMs);
+    });
+  }
+
+  #remember(yes: boolean): void {
+    if (yes) this.#options.onRemember?.();
+    this.#close([...(yes ? REMEMBERED : NOT_REMEMBERED), ...(this.#options.farewell ?? [])]);
   }
 
   async #perform(turn: Turn, phase: Phase, generation: AbortController): Promise<"done" | "failed" | "superseded"> {
@@ -195,12 +263,25 @@ export class CourtCall {
       timedOut = true;
       generation.abort();
     }, this.#timing.firstWordMs);
+    // Cover the pause while the writer thinks, unless this is a serious moment.
+    const cover = this.trial.care
+      ? []
+      : [
+          setTimeout(() => this.#play("papers"), this.#timing.rustleMs),
+          setTimeout(() => this.#say([STALLING[this.#stalls++ % STALLING.length]!]), this.#timing.stallMs),
+        ];
+    const spoken = () => {
+      clearTimeout(firstWord);
+      cover.forEach(clearTimeout);
+    };
+    generation.signal.addEventListener("abort", spoken);
 
     const play = (events: ReturnType<StageParser["push"]>) => {
       for (const event of events) {
         if (event.kind === "directive") {
           if (event.name === "HOLD") stay = this.trial.hold();
           else this.trial.care = event.name === "CARE";
+          if (this.trial.care) this.#cared = true;
           if (event.name !== "HOLD") stay = true;
         } else if (event.kind === "note") {
           turn.note = (turn.note ?? "") + event.text;
@@ -209,7 +290,7 @@ export class CourtCall {
         } else if (started || event.text.trim()) {
           if (!started) {
             started = true;
-            clearTimeout(firstWord);
+            spoken();
             // Decided as soon as speech starts, so an interruption still counts as this phase.
             if (!stay) {
               if (phase === "verdict") this.#closing = true;
@@ -239,7 +320,7 @@ export class CourtCall {
         return "done";
       }
     } finally {
-      clearTimeout(firstWord);
+      spoken();
     }
     if (generation.signal.aborted) return timedOut ? "failed" : "superseded";
     this.#finishReply();
@@ -309,6 +390,15 @@ export class CourtCall {
       if (previous?.role === role && !newSpeech) previous.text += text;
       else record.push({ role, text });
     }
+  }
+
+  /** Papers stop as soon as somebody speaks. The gavel is always heard. */
+  #play(sound: Sound): void {
+    const source = this.#options.soundUrl?.(sound);
+    if (!source) return;
+    this.#finishReply();
+    const papers = sound === "papers";
+    this.#send({ type: "play", source, loop: 1, preemptible: papers, interruptible: papers });
   }
 
   #finishReply(): void {
