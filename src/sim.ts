@@ -1,12 +1,12 @@
 /** Play a trial by text. Start a line with "!" to talk over the court. */
 import { createInterface } from "node:readline";
-import { ClaudeBrain, ScriptedBrain } from "./brain.ts";
 import { CourtCall, type Outbound } from "./call.ts";
 import { VOICES } from "./cast.ts";
-import { SEALED, writeRuling } from "./ruling.ts";
+import { chooseServices } from "./services.ts";
 
-const scripted = process.argv.includes("--scripted") || !process.env.ANTHROPIC_API_KEY;
-if (scripted) console.log("(Using canned lines. Set ANTHROPIC_API_KEY to face the real court.)\n");
+const services = chooseServices(process.argv.includes("--scripted") ? {} : process.env);
+console.log(`(The court is using ${services.name}.)
+`);
 
 const roles = new Map(Object.entries(VOICES).map(([role, voice]) => [voice, role]));
 let speaker = "";
@@ -35,9 +35,9 @@ function show(message: Outbound): void {
 const input = createInterface({ input: process.stdin });
 const call = new CourtCall({
   send: show,
-  brain: scripted ? new ScriptedBrain() : new ClaudeBrain(),
+  brain: services.brain,
   onVerdict: (turns) => {
-    filing = (scripted ? Promise.resolve(SEALED) : writeRuling(turns)).then(
+    filing = services.judgeRuling(turns).then(
       (ruling) => console.log("\nRULING CARD\n", ruling),
       (error) => console.error("Ruling failed:", error),
     );

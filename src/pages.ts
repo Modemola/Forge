@@ -39,7 +39,7 @@ export function homePage(phone: string): string {
 ${number}
 <form action="/ruling" method="get"><label for="id">Find your ruling by case number</label>
 <input id="id" name="id" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" placeholder="123456" required> <button>Open ruling</button></form>
-<footer>Every voice in court is AI. This is comedy, not legal advice.</footer>`,
+<footer>Every voice in court is AI, and an outside AI service processes what you say, so please keep private details out of it. This is comedy, not legal advice.</footer>`,
   );
 }
 

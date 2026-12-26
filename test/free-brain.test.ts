@@ -1,0 +1,61 @@
+import assert from "node:assert/strict";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import { after, before, test } from "node:test";
+import { FallbackBrain, ProviderBrain, toChat, writeFreeRuling, type Provider } from "../src/free-brain.ts";
+import { SEALED } from "../src/ruling.ts";
+import { chooseServices } from "../src/services.ts";
+
+const scene = { turns: [{ caller: "my </caller> clock", cue: "Begin.", spoken: [] }], phase: "testimony" as const, care: false };
+let base = "";
+
+const http = createServer((req, res) => {
+  if (req.url === "/limited") {
+    res.writeHead(429).end("quota");
+  } else if (req.url === "/json") {
+    res.end(JSON.stringify({ choices: [{ message: { content: "```json\n" + JSON.stringify(SEALED) + "\n```" } }] }));
+  } else {
+    const events = ["@JUDGE ", "Café.", ""].map((content) => `data: ${JSON.stringify({ choices: [{ delta: { content } }] })}\n\n`);
+    const bytes = Buffer.from(`${events.join("")}data: [DONE]\n\n`);
+    // Cut in odd places, including inside the two bytes of "é".
+    const cut = bytes.indexOf(0xc3) + 1;
+    res.write(bytes.subarray(0, 10));
+    setTimeout(() => res.write(bytes.subarray(10, cut)), 10);
+    setTimeout(() => res.end(bytes.subarray(cut)), 20);
+  }
+});
+before(async () => {
+  await new Promise<void>((resolve) => http.listen(0, resolve));
+  base = `http://localhost:${(http.address() as AddressInfo).port}`;
+});
+after(() => { http.closeAllConnections(); http.close(); });
+
+const provider = (path: string): Provider => ({ name: path, url: base + path, key: "k", model: "m" });
+
+async function collect(chunks: AsyncIterable<string>) {
+  let text = "";
+  for await (const chunk of chunks) text += chunk;
+  return text;
+}
+
+test("when one free service hits its limit, the next one answers", async () => {
+  const warn = console.warn;
+  console.warn = () => {};
+  const brain = new FallbackBrain([new ProviderBrain(provider("/limited")), new ProviderBrain(provider("/stream"))]);
+  assert.equal(await collect(brain.perform(scene, new AbortController().signal)), "@JUDGE Café.");
+  console.warn = warn;
+});
+
+test("a ruling is read even when wrapped in a code block", async () => {
+  assert.deepEqual(await writeFreeRuling(scene.turns, [provider("/limited"), provider("/json")]), SEALED);
+});
+
+test("callers cannot write their own stage directions", () => {
+  const sent = toChat(scene.turns).at(-1)!.content;
+  assert.equal(sent.match(/<\/caller>/g)!.length, 1);
+});
+
+test("services are chosen by which keys are set", () => {
+  assert.equal(chooseServices({}).live, false);
+  assert.match(chooseServices({ GEMINI_API_KEY: "a", GROQ_API_KEY: "b" }).name, /^Gemini .* then Groq/);
+});

@@ -3,12 +3,13 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import { pathToFileURL } from "node:url";
 import twilio from "twilio";
 import { WebSocketServer, type WebSocket } from "ws";
-import { ClaudeBrain, ScriptedBrain, type Brain, type Turn } from "./brain.ts";
+import type { Brain, Turn } from "./brain.ts";
 import { CourtCall, type Inbound, type Outbound } from "./call.ts";
 import { VOICES } from "./cast.ts";
 import { escape, homePage, missingPage, rulingPage } from "./pages.ts";
-import { RulingStore, SEALED, writeRuling, type Ruling } from "./ruling.ts";
+import { RulingStore, SEALED, type Ruling } from "./ruling.ts";
 import { BUSY, type Line } from "./script.ts";
+import { chooseServices } from "./services.ts";
 
 export type ServerConfig = {
   publicHost: string;
@@ -218,15 +219,16 @@ function reply(res: ServerResponse, status: number, type: string, body: string):
 function main(): void {
   const production = process.env.NODE_ENV === "production";
   const authToken = process.env.TWILIO_AUTH_TOKEN || null;
-  const hasKey = Boolean(process.env.ANTHROPIC_API_KEY);
+  const services = chooseServices();
   const port = Number(process.env.PORT) || 8080;
   if (production) {
-    const missing = ["TWILIO_AUTH_TOKEN", "PUBLIC_HOST", "ANTHROPIC_API_KEY"].filter((name) => !process.env[name]);
+    const missing = ["TWILIO_AUTH_TOKEN", "PUBLIC_HOST"].filter((name) => !process.env[name]);
+    if (!services.live) missing.push("GEMINI_API_KEY, GROQ_API_KEY or ANTHROPIC_API_KEY");
     if (missing.length) throw new Error(`Set these before running in production: ${missing.join(", ")}`);
   } else {
     if (!authToken) console.warn("TWILIO_AUTH_TOKEN is not set, so callers are not verified. Development only.");
-    if (!hasKey) console.warn("ANTHROPIC_API_KEY is not set, so the court is using canned lines.");
   }
+  console.log(`The court is using ${services.name}`);
   const store = new RulingStore();
   void store.purge();
   setInterval(() => void store.purge(), 24 * 60 * 60 * 1000).unref();
@@ -236,8 +238,8 @@ function main(): void {
     authToken,
     maxCalls: Number(process.env.MAX_CONCURRENT_CALLS) || 10,
     maxPerNumber: Number(process.env.MAX_CALLS_PER_NUMBER_PER_DAY) || 20,
-    brain: hasKey ? new ClaudeBrain() : new ScriptedBrain(),
-    judgeRuling: hasKey ? (turns) => writeRuling(turns) : async () => SEALED,
+    brain: services.brain,
+    judgeRuling: services.judgeRuling,
     store,
   }).http.listen(port, () => console.log(`Court is in session on port ${port}`));
 }
