@@ -58,6 +58,21 @@ test("a service that never starts speaking is skipped", async () => {
   console.warn = warn;
 });
 
+test("a slow service is overtaken, and one that is only a little slow is not", async () => {
+  const after = (ms: number, text: string) => ({
+    aborted: false,
+    async *perform(_scene: unknown, signal: AbortSignal) {
+      signal.addEventListener("abort", () => (this.aborted = true));
+      await new Promise((resolve) => setTimeout(resolve, ms));
+      yield text;
+    },
+  });
+  const slow = after(200, "slow");
+  assert.equal(await collect(new FallbackBrain([slow, after(5, "quick")], 20).perform(scene, new AbortController().signal)), "quick");
+  assert.ok(slow.aborted, "the one that lost is stopped");
+  assert.equal(await collect(new FallbackBrain([after(40, "first"), after(200, "second")], 20).perform(scene, new AbortController().signal)), "first");
+});
+
 test("a reply that breaks off is reported, not passed off as finished", async () => {
   await assert.rejects(collect(new ProviderBrain(provider("/broken")).perform(scene, new AbortController().signal)), /broke off/);
 });

@@ -38,6 +38,13 @@ const CASES: Record<string, string[]> = {
     "there's no light, what do you want me to do",
     "I just want to sleep one night with the fan on and hear nothing",
   ],
+  neighbour: [
+    "Good day, your honor. I'm suing my neighbors Generator, that thing don Dey make noise for the past 3 weeks in a row. Sorry for the pidgin, I'm agitated cos of lack of sleep. But my lord Shey e normal??? Where e even Dey see money buy fuel for this economy.",
+    "My lord which food? I no even get light or energy to work cos I no Dey sleep. Not to talk of eat, that noise too much abeg",
+    "My lord I no kick am o. Generator why you Dey lie like this na. I just tap am small with my leg ni o",
+    "My lord na ordinary bathroom slippers o, e no really heavy like that. Bi like them Dey connive against me",
+    "My lord e don reach 3 weeks since I sleep well o",
+  ],
   toilet: [
     "Public toilets, for being so messed up",
     "I paid to enter and there was no water",
@@ -82,6 +89,7 @@ for (const name of chosen.length ? chosen : Object.keys(CASES)) {
     const done = last;
     const turn = call.turns.at(-1)!;
     const words = turn.spoken.map((s) => s.text).join(" ").split(/\s+/).length;
+    if (turn.note) console.log(`  (note: ${turn.note.trim()})`);
     for (const speech of turn.spoken) console.log(`  ${speech.role}: ${speech.text.trim()}`);
     console.log(`  (${firstWord - asked} ms to first word, ${done - asked} ms in all, ${words} words)`);
     await wait(Number(process.env.REHEARSE_PAUSE_MS) || 4_000);

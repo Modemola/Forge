@@ -6,7 +6,13 @@ import type { Phase } from "./trial.ts";
 export type Segment = { role: Role; text: string };
 
 /** One exchange: what the caller said, the stage direction, and what was heard back. */
-export type Turn = { caller: string; cue: string; spoken: Segment[] };
+export type Turn = { caller: string; cue: string; spoken: Segment[]; note?: string };
+
+/** What the writer sees of its own earlier replies. */
+export function script(turn: Turn): string {
+  const speeches = turn.spoken.map((s) => `@${s.role} ${s.text}`);
+  return (turn.note?.trim() ? [`@NOTE ${turn.note.trim()}`, ...speeches] : speeches).join("\n");
+}
 
 export type Scene = { turns: Turn[]; phase: Phase; care: boolean };
 
@@ -25,7 +31,7 @@ export function toMessages(turns: Turn[]): Anthropic.Beta.BetaMessageParam[] {
     if (turn.spoken.length) {
       messages.push({
         role: "assistant",
-        content: turn.spoken.map((s) => `@${s.role} ${s.text}`).join("\n"),
+        content: script(turn),
       });
     }
   }

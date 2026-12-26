@@ -1,4 +1,4 @@
-import type { Brain, Scene, Turn } from "./brain.ts";
+import { script, type Brain, type Scene, type Turn } from "./brain.ts";
 import { parseRuling, RULING_FIELDS, RULING_PROMPT, SCHEMA, transcript, type Ruling } from "./ruling.ts";
 import { SYSTEM_PROMPT } from "./script.ts";
 
@@ -10,8 +10,8 @@ type ChatMessage = { role: "system" | "user" | "assistant"; content: string };
 export function freeProviders(env: NodeJS.ProcessEnv = process.env): Provider[] {
   const providers: Provider[] = [];
   if (env.GEMINI_API_KEY) {
-    // Free models are often overloaded, so a second one stands by.
-    for (const model of (env.GEMINI_MODELS || "gemini-flash-lite-latest,gemini-3.5-flash-lite").split(",")) {
+    // Free models are often overloaded, so others stand by.
+    for (const model of (env.GEMINI_MODELS || "gemini-3.5-flash-lite,gemini-3.1-flash-lite").split(",")) {
       providers.push({
         name: "Gemini",
         url: "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
@@ -51,7 +51,7 @@ export function toChat(turns: Turn[]): ChatMessage[] {
       content: `<caller>${turn.caller.replace(/[<>]/g, " ")}</caller>\n<direction>${turn.cue}</direction>`,
     });
     if (turn.spoken.length) {
-      messages.push({ role: "assistant", content: turn.spoken.map((s) => `@${s.role} ${s.text}`).join("\n") });
+      messages.push({ role: "assistant", content: script(turn) });
     }
   }
   return messages;
@@ -75,7 +75,7 @@ export class ProviderBrain implements Brain {
   #provider: Provider;
   #firstWordMs: number;
 
-  constructor(provider: Provider, firstWordMs = 4_500) {
+  constructor(provider: Provider, firstWordMs = 8_000) {
     this.#provider = provider;
     this.#firstWordMs = firstWordMs;
   }
@@ -124,31 +124,77 @@ export class ProviderBrain implements Brain {
   }
 }
 
-/** Tries each brain in turn. Once one has started speaking, we stay with it. */
+/**
+ * Asks the first brain, and brings in the next one if it fails or is slow to
+ * start. Whichever speaks first gets the turn, and the others are stopped.
+ */
 export class FallbackBrain implements Brain {
   #brains: Brain[];
+  #patienceMs: number;
 
-  constructor(brains: Brain[]) {
+  constructor(brains: Brain[], patienceMs = 3_000) {
     this.#brains = brains;
+    this.#patienceMs = patienceMs;
   }
 
   async *perform(scene: Scene, signal: AbortSignal): AsyncIterable<string> {
-    let failure: unknown = new Error("No AI service is configured");
-    for (const brain of this.#brains) {
-      let spoke = false;
-      try {
-        for await (const chunk of brain.perform(scene, signal)) {
-          spoke = true;
-          yield chunk;
-        }
-        return;
-      } catch (error) {
-        if (spoke || signal.aborted) throw error;
-        console.warn("Trying the next AI service:", error instanceof Error ? error.message : error);
-        failure = error;
-      }
+    const attempts: { stop: AbortController; words: AsyncIterator<string> }[] = [];
+    try {
+      const { words, first } = await this.#firstToSpeak(scene, signal, attempts);
+      for (const attempt of attempts) if (attempt.words !== words) attempt.stop.abort();
+      yield first;
+      for (let next = await words.next(); !next.done; next = await words.next()) yield next.value;
+    } finally {
+      for (const attempt of attempts) attempt.stop.abort();
     }
-    throw failure;
+  }
+
+  #firstToSpeak(
+    scene: Scene,
+    signal: AbortSignal,
+    attempts: { stop: AbortController; words: AsyncIterator<string> }[],
+  ): Promise<{ words: AsyncIterator<string>; first: string }> {
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      let failed = 0;
+      let timer: NodeJS.Timeout | undefined;
+
+      const startNext = () => {
+        clearTimeout(timer);
+        const brain = this.#brains[attempts.length];
+        if (settled || signal.aborted || !brain) return;
+        const stop = new AbortController();
+        const words = brain.perform(scene, AbortSignal.any([signal, stop.signal]))[Symbol.asyncIterator]();
+        attempts.push({ stop, words });
+        timer = setTimeout(startNext, this.#patienceMs);
+
+        words.next().then(
+          (result) => {
+            if (settled) return;
+            if (result.done) return lost(new Error("An AI service returned nothing"));
+            settled = true;
+            clearTimeout(timer);
+            resolve({ words, first: result.value });
+          },
+          lost,
+        );
+      };
+
+      const lost = (error: unknown) => {
+        if (settled) return;
+        failed += 1;
+        if (signal.aborted || failed === this.#brains.length) {
+          settled = true;
+          clearTimeout(timer);
+          return reject(error);
+        }
+        console.warn("An AI service failed:", error instanceof Error ? error.message : error);
+        startNext();
+      };
+
+      if (this.#brains.length) startNext();
+      else reject(new Error("No AI service is configured"));
+    });
   }
 }
 

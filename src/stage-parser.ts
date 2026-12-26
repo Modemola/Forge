@@ -6,7 +6,9 @@ export type Directive = (typeof DIRECTIVES)[number];
 export type StageEvent =
   | { kind: "speaker"; role: Role }
   | { kind: "directive"; name: Directive }
-  | { kind: "text"; text: string };
+  | { kind: "text"; text: string }
+  /** The writer's private note. Remembered, but never spoken. */
+  | { kind: "note"; text: string };
 
 /**
  * Splits streamed model output such as "@JUDGE Silence. @DEFENDANT He hit me."
@@ -15,7 +17,6 @@ export type StageEvent =
  */
 export class StageParser {
   #buffer = "";
-  /** Inside the writer's private note, which is never spoken. */
   #note = false;
   /** The start of a line, kept until its first word is complete. */
   #line = "\n";
@@ -70,7 +71,7 @@ export class StageParser {
 
   #text(events: StageEvent[], raw: string): void {
     const text = raw.replace(/[*_#]/g, "").replace(/\s+/g, " ");
-    if (text && !this.#note) events.push({ kind: "text", text });
+    if (text) events.push({ kind: this.#note ? "note" : "text", text });
   }
 }
 

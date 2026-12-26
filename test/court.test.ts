@@ -16,7 +16,7 @@ test("the parser gives the same result however the text is cut", () => {
     for (let i = 0; i < script.length; i += size) events.push(...parser.push(script.slice(i, i + size)));
     events.push(...parser.flush());
     let out = "";
-    for (const e of events) out += e.kind === "text" ? e.text : e.kind === "speaker" ? `<${e.role}>` : `!${e.name}`;
+    for (const e of events) out += e.kind === "text" ? e.text : e.kind === "speaker" ? `<${e.role}>` : e.kind === "directive" ? `!${e.name}` : "";
     return out.replace(/\s+/g, " ").trimStart(); // the call skips leading space
   };
   const whole = run(script.length);
@@ -45,8 +45,22 @@ test("the writer's private note is never spoken", () => {
     events.push(...parser.flush());
     const spoken = events.map((e) => (e.kind === "text" ? e.text : "")).join("");
     assert.equal(spoken.trim(), "You own one?");
+    const note = events.map((e) => (e.kind === "note" ? e.text : "")).join("");
+    assert.equal(note.trim(), "Confession: owns a generator.");
     assert.ok(events.some((e) => e.kind === "directive" && e.name === "HOLD"), "directives after a note still count");
   }
+});
+
+test("notes are remembered between turns but never sent to the caller", async () => {
+  const brain = new FakeBrain("@NOTE Unused: the fuel.\n@JUDGE Well?", "@JUDGE I see.");
+  const { call, sent, say } = start(brain);
+  say("I'm suing my car");
+  await until(() => call.turns[0]?.note !== undefined && !call.busy);
+  say("It drinks fuel");
+  await until(() => brain.scenes.length === 2);
+  assert.match(JSON.stringify(toMessages(brain.scenes[1]!.turns)), /@NOTE Unused: the fuel/);
+  assert.ok(!JSON.stringify(sent).includes("Unused"));
+  call.dispose();
 });
 
 test("a trial runs from complaint to verdict and then ends the call", async () => {

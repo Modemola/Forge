@@ -202,6 +202,8 @@ export class CourtCall {
           if (event.name === "HOLD") stay = this.trial.hold();
           else this.trial.care = event.name === "CARE";
           if (event.name !== "HOLD") stay = true;
+        } else if (event.kind === "note") {
+          turn.note = (turn.note ?? "") + event.text;
         } else if (event.kind === "speaker") {
           role = event.role;
         } else if (started || event.text.trim()) {
