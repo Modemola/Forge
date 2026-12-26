@@ -48,7 +48,7 @@ const TIMING: Timing = {
   silenceMs: 9_000,
   careSilenceMs: 30_000,
   settleMs: 1_200,
-  firstWordMs: 9_000,
+  firstWordMs: 10_000,
   maxCallMs: 8 * 60_000,
 };
 

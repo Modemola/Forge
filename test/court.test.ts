@@ -36,6 +36,19 @@ test("speaker labels without the @ are still understood", () => {
   }
 });
 
+test("the writer's private note is never spoken", () => {
+  const script = "@NOTE Confession: owns a generator.\n@HOLD\n@JUDGE You own one?";
+  for (const size of [1, 4, 100]) {
+    const parser = new StageParser();
+    const events = [];
+    for (let i = 0; i < script.length; i += size) events.push(...parser.push(script.slice(i, i + size)));
+    events.push(...parser.flush());
+    const spoken = events.map((e) => (e.kind === "text" ? e.text : "")).join("");
+    assert.equal(spoken.trim(), "You own one?");
+    assert.ok(events.some((e) => e.kind === "directive" && e.name === "HOLD"), "directives after a note still count");
+  }
+});
+
 test("a trial runs from complaint to verdict and then ends the call", async () => {
   let verdicts = 0;
   const { call, sent, say } = start(new ScriptedBrain(), {

@@ -15,6 +15,8 @@ export type StageEvent =
  */
 export class StageParser {
   #buffer = "";
+  /** Inside the writer's private note, which is never spoken. */
+  #note = false;
   /** The start of a line, kept until its first word is complete. */
   #line = "\n";
 
@@ -46,6 +48,12 @@ export class StageParser {
       const name = word.toUpperCase();
       if (word.length + 1 === this.#buffer.length && !final) break;
 
+      const known = isRole(name) || (DIRECTIVES as readonly string[]).includes(name);
+      if (known || name === "NOTE") this.#note = !known;
+      if (this.#note) {
+        this.#buffer = this.#buffer.slice(word.length + 1);
+        continue;
+      }
       if (isRole(name)) events.push({ kind: "speaker", role: name });
       else if ((DIRECTIVES as readonly string[]).includes(name))
         events.push({ kind: "directive", name: name as Directive });
@@ -62,13 +70,13 @@ export class StageParser {
 
   #text(events: StageEvent[], raw: string): void {
     const text = raw.replace(/[*_#]/g, "").replace(/\s+/g, " ");
-    if (text) events.push({ kind: "text", text });
+    if (text && !this.#note) events.push({ kind: "text", text });
   }
 }
 
 /** Models sometimes forget the "@" on a line such as "DEFENDANT He hit me." */
 function addMissingMarkers(text: string): string {
   return text.replace(/(\n\s*)([A-Z]{4}[A-Za-z]*)/g, (whole, space: string, word: string) =>
-    isRole(word.toUpperCase()) ? `${space}@${word}` : whole,
+    isRole(word.toUpperCase()) || word === "NOTE" ? `${space}@${word}` : whole,
   );
 }

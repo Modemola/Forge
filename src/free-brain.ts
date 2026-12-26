@@ -3,7 +3,7 @@ import { parseRuling, RULING_FIELDS, RULING_PROMPT, SCHEMA, transcript, type Rul
 import { SYSTEM_PROMPT } from "./script.ts";
 
 /** A service with a chat completions endpoint, such as Gemini or Groq. */
-export type Provider = { name: string; url: string; key: string; model: string };
+export type Provider = { name: string; url: string; key: string; model: string; effort?: string };
 
 type ChatMessage = { role: "system" | "user" | "assistant"; content: string };
 
@@ -11,12 +11,14 @@ export function freeProviders(env: NodeJS.ProcessEnv = process.env): Provider[] 
   const providers: Provider[] = [];
   if (env.GEMINI_API_KEY) {
     // Free models are often overloaded, so a second one stands by.
-    for (const model of (env.GEMINI_MODELS || "gemini-flash-lite-latest,gemini-3.1-flash-lite").split(",")) {
+    for (const model of (env.GEMINI_MODELS || "gemini-flash-lite-latest,gemini-3.5-flash-lite").split(",")) {
       providers.push({
         name: "Gemini",
         url: "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
         key: env.GEMINI_API_KEY,
         model: model.trim(),
+        // A moment's thought is what makes it notice the joke.
+        effort: env.GEMINI_EFFORT || "medium",
       });
     }
   }
@@ -59,7 +61,7 @@ async function request(provider: Provider, body: object, signal: AbortSignal): P
   const response = await fetch(provider.url, {
     method: "POST",
     headers: { authorization: `Bearer ${provider.key}`, "content-type": "application/json" },
-    body: JSON.stringify({ model: provider.model, ...body }),
+    body: JSON.stringify({ model: provider.model, reasoning_effort: provider.effort, ...body }),
     signal,
   });
   if (!response.ok) {
@@ -73,7 +75,7 @@ export class ProviderBrain implements Brain {
   #provider: Provider;
   #firstWordMs: number;
 
-  constructor(provider: Provider, firstWordMs = 3_000) {
+  constructor(provider: Provider, firstWordMs = 4_500) {
     this.#provider = provider;
     this.#firstWordMs = firstWordMs;
   }

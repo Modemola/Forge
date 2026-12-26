@@ -31,6 +31,20 @@ const CASES: Record<string, string[]> = {
     "I needed one page. One. For a visa.",
     "just let me print",
   ],
+  generator: [
+    "I'm suing generators, for making so much noise",
+    "the whole street is on, everybody's gen at the same time",
+    "I have one too, but mine is small",
+    "there's no light, what do you want me to do",
+    "I just want to sleep one night with the fan on and hear nothing",
+  ],
+  toilet: [
+    "Public toilets, for being so messed up",
+    "I paid to enter and there was no water",
+    "it wasn't me, I met it like that",
+    "I didn't tell anybody, I just ran out",
+    "they should just be clean, that's all",
+  ],
   boss: ["I want to sue my boss Kevin, he's an idiot", "fine, his emails then, the eleven pm ones", "he puts per my last email", "I answer them, yeah, in bed", "I'd like my evenings back"],
 };
 
