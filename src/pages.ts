@@ -71,11 +71,14 @@ ${practice
   );
 }
 
+/** Closed until its voices have been approved. Set QUOTE_VOICE=on to offer the button. */
+const quoteVoice = () => process.env.QUOTE_VOICE === "on";
+
 /** The button stays hidden unless the browser can speak. */
 export function quoteBlock(quote: string, by: string, gavel = "/sounds/gavel.wav"): string {
   const words = quote.replace(/\[[^\]]*\]/g, " ").replace(/\s+/g, " ").trim();
-  return `<div class="bubble"><blockquote>“${escape(words)}”<cite>${escape(by)}</cite></blockquote></div>
-<button hidden type="button" class="hear plain" data-label="Hear it in court" data-quote="${escape(words)}" data-by="${escape(by)}" data-gavel="${escape(gavel)}">Hear it in court</button>`;
+  return `<div class="bubble"><blockquote>“${escape(words)}”<cite>${escape(by)}</cite></blockquote></div>${quoteVoice() ? `
+<button hidden type="button" class="hear plain" data-label="Hear it in court" data-quote="${escape(words)}" data-by="${escape(by)}" data-gavel="${escape(gavel)}">Hear it in court</button>` : ""}`;
 }
 
 export function rulingPage(stored: StoredRuling, phone = "", practice = false, site = ""): string {
@@ -112,7 +115,7 @@ ${practice ? `<p><a class="button" href="/practice?appeal=${escape(stored.id)}">
 <h2>Sentence</h2><p>${escape(ruling.sentence)}</p></div>
 <section class="appeal">${appeal}
 <div class="actions"><button id="share" class="blue" type="button">Send this to someone</button></div></section></main>
-<script src="${asset("quote.js")}"></script>
+${quoteVoice() ? `<script src="${asset("quote.js")}"></script>` : ""}
 <footer><a href="/">Sue something yourself</a>. A comedy court with AI voices, not legal advice.</footer>`,
     { kind: "ruling", script: "ruling.js", head: `<meta name="robots" content="noindex">${preview(site, ruling.title, ruling.sentence)}` },
   );

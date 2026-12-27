@@ -238,7 +238,11 @@ test("a ruling card can say its best line, without stage directions or stray mar
   const store = new RulingStore(new FileVault(join(dir, "rulings")));
   const id = await store.reserve();
   await store.save(id, { ...SEALED, quote: '[sighs] I am "fine" <b>', quoteBy: "The kettle" });
-  const page = await (await fetch(`http://localhost:${port}/ruling?id=${id}`)).text();
+  const read = async () => (await fetch(`http://localhost:${port}/ruling?id=${id}`)).text();
+  assert.doesNotMatch(await read(), /data-quote|quote\.js/, "off unless asked for");
+  process.env.QUOTE_VOICE = "on";
+  const page = await read();
+  delete process.env.QUOTE_VOICE;
   assert.match(page, /data-quote="I am &#34;fine&#34; &#60;b&#62;"/);
   assert.doesNotMatch(page, /sighs/);
   const address = /src="(\/assets\/\w+\/quote\.js)"/.exec(page)![1]!;
