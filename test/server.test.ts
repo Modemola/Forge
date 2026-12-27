@@ -232,3 +232,15 @@ test("an appeal overturns a ruling, links the two, and the next appeal goes to t
   assert.equal((await store.latest(first))!.id, second);
   ws.close();
 });
+
+test("a ruling card can say its best line, without stage directions or stray markup", async () => {
+  const store = new RulingStore(join(dir, "rulings"));
+  const id = await store.reserve();
+  await store.save(id, { ...SEALED, quote: '[sighs] I am "fine" <b>', quoteBy: "The kettle" });
+  const page = await (await fetch(`http://localhost:${port}/ruling?id=${id}`)).text();
+  assert.match(page, /data-quote="I am &#34;fine&#34; &#60;b&#62;"/);
+  assert.doesNotMatch(page, /sighs/);
+  const script = await fetch(`http://localhost:${port}/quote.js`);
+  assert.match(script.headers.get("content-type") ?? "", /javascript/);
+  assert.match(await script.text(), /data-quote/);
+});

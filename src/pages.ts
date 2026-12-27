@@ -19,6 +19,7 @@ p{margin:0 0 12px}
 .stamp{display:inline-block;margin:20px 0 4px;padding:6px 14px;border:3px solid var(--stamp);color:var(--stamp);font-size:22px;font-weight:bold;transform:rotate(-3deg)}
 blockquote{margin:24px 0 0;padding-top:20px;border-top:1px solid #1d243333;font-size:22px;font-style:italic}
 cite{display:block;font-size:16px;font-style:normal;margin-top:6px}
+.hear{margin-top:14px;font-size:20px;padding:12px 20px}
 .appeal{margin-top:28px;padding-top:4px;border-top:1px solid #1d243333}
 .button{display:inline-block;background:var(--bench);color:#fff;padding:10px 16px;border-radius:4px;text-decoration:none}
 footer{margin-top:28px;font-size:15px;color:#4b5262}
@@ -76,6 +77,13 @@ ${practice ? '<p><a href="/practice">Try it in your browser</a></p>' : ""}
   );
 }
 
+/** The button stays hidden unless the browser can speak. */
+export function quoteBlock(quote: string, by: string, gavel = "/sounds/gavel.wav"): string {
+  const words = quote.replace(/\[[^\]]*\]/g, " ").replace(/\s+/g, " ").trim();
+  return `<blockquote>“${escape(words)}”<cite>${escape(by)}</cite></blockquote>
+<button hidden type="button" class="hear" data-label="Hear it in court" data-quote="${escape(words)}" data-by="${escape(by)}" data-gavel="${escape(gavel)}">Hear it in court</button>`;
+}
+
 export function rulingPage(stored: StoredRuling, phone = "", practice = false): string {
   const { ruling } = stored;
   if (stored.status === "pending" || !ruling) {
@@ -101,11 +109,11 @@ ${practice ? `<p><a class="button" href="/practice?appeal=${escape(stored.id)}">
     ruling.title,
     `<p>Case ${escape(dashed)}${stored.round ? `, appeal ${stored.round}` : ""}</p>
 <h1>${escape(ruling.title)}</h1>
+${quoteBlock(ruling.quote, ruling.quoteBy)}
 <h2>Charge</h2><p>${escape(ruling.charge)}</p>
 <div class="stamp">${stamp}</div>
 <h2>Reason</h2><p>${escape(ruling.reason)}</p>
 <h2>Sentence</h2><p>${escape(ruling.sentence)}</p>
-<blockquote>“${escape(ruling.quote)}”<cite>${escape(ruling.quoteBy)}</cite></blockquote>
 <section class="appeal">${appeal}
 <button id="share" type="button">Send this to someone</button></section>
 <script>
@@ -117,6 +125,7 @@ document.getElementById("share").onclick = async (event) => {
   } catch {}
 };
 </script>
+<script src="/quote.js"></script>
 <footer><a href="/">Sue something yourself</a>. A comedy court with AI voices, not legal advice.</footer>`,
     `<meta name="robots" content="noindex"><meta property="og:title" content="${escape(ruling.title)}"><meta property="og:description" content="${escape(ruling.sentence)}">`,
   );

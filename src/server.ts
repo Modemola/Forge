@@ -34,6 +34,7 @@ export type ServerConfig = {
 };
 
 const RECONNECT_MS = 20_000;
+const QUOTE_SCRIPT = readFileSync(new URL("./quote.client.js", import.meta.url));
 const PRACTICE_SCRIPT = readFileSync(new URL("./practice.client.js", import.meta.url));
 const PRACTICE_PER_VISITOR = 15;
 const ROLE_OF = new Map(Object.entries(VOICES).map(([role, voice]) => [voice, role as Role]));
@@ -103,6 +104,7 @@ export function createCourt(config: ServerConfig) {
     if (req.method !== "GET") return reply(res, 405, "text/plain", "Method not allowed");
     if (url.pathname === "/") return reply(res, 200, "text/html", homePage(config.phone, practicePerDay > 0));
     if (practicePerDay > 0 && url.pathname === "/practice") return reply(res, 200, "text/html", practicePage());
+    if (url.pathname === "/quote.js") return reply(res, 200, "text/javascript", String(QUOTE_SCRIPT));
     if (practicePerDay > 0 && url.pathname === "/practice.js") return reply(res, 200, "text/javascript", String(PRACTICE_SCRIPT));
     if (url.pathname === "/health") return reply(res, 200, "text/plain", "ok");
     const sound = /^\/sounds\/(\w+)\.wav$/.exec(url.pathname)?.[1];
