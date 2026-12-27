@@ -41,7 +41,7 @@ export function practicePage(suing = "", appeal = false): string {
 <p id="status" role="status"></p>
 <div id="controls">
 <button id="talk" type="button">Object!</button>
-<form id="form"><input id="text" aria-label="Type your answer" placeholder="Or type your answer" maxlength="600" autocomplete="off" enterkeyhint="send"><button class="blue">Send</button></form>
+<form id="form"><input id="text" aria-label="Type your answer" placeholder="Or type it here" maxlength="600" autocomplete="off" enterkeyhint="send"><button class="blue">Send</button></form>
 <div class="tools"><label><input id="mute" type="checkbox"> Mute the court</label><button id="history" type="button">Transcript</button></div>
 </div>
 <div id="final" class="final" hidden><h2 id="outcome"></h2><p id="after"></p><div><a id="card" class="button" href="/" hidden>See your ruling</a><a id="again" class="button plain" href="/">Sue something else</a></div></div>

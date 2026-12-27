@@ -56,7 +56,7 @@ export function createStage(root) {
     // A wide screen has room for the neighbours, so it stands further back.
     const wide = w / h > 1.35 && shot !== SHOTS.WIDE;
     const scale = Math.max(Math.min(w / shot.w, h / (wide ? 720 : shot.h)), 0.2);
-    const middle = Math.min(wide ? 480 : shot.y, shot.top + h / 2 / scale);
+    const middle = Math.min(wide ? 480 : shot.y, (wide ? SHOTS.JUDGE.top : shot.top) + h / 2 / scale);
     for (const [layer, depth] of layers) {
       // Nearer layers slide further, which is what makes a flat drawing look deep.
       const x = SHOTS.WIDE.x + (shot.x - SHOTS.WIDE.x) * (lite ? 1 : depth);
