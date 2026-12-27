@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
 import { test } from "node:test";
 
 // Browser code, so it has no types to import.
-const { detect, nameOf, thing, KINDS, LINES } = await import(new URL("../src/web/cast.js", import.meta.url).href);
+const { clerk, detect, judge, nameOf, thing, KINDS, LINES } = await import(new URL("../src/web/cast.js", import.meta.url).href);
 
 test("the court draws what was sued, or puts its name on a box", () => {
   for (const [said, kind] of [
@@ -13,6 +14,12 @@ test("the court draws what was sued, or puts its name on a box", () => {
   assert.equal(nameOf("I'm suing my stapler because it bites"), "stapler");
   assert.equal(nameOf("Calling the big red bucket."), "big red bucket");
   assert.equal(nameOf("um"), "");
+});
+
+test("every picture the court asks for exists", () => {
+  for (const html of [...KINDS.map(thing), judge(), clerk()] as string[]) {
+    for (const [, src] of html.matchAll(/src="([^"]+)"/g)) assert.ok(existsSync(new URL(src!)), src);
+  }
 });
 
 test("everything that can be drawn has a face", () => {

@@ -4,7 +4,7 @@ import { gzipSync } from "node:zlib";
 
 const DIR = new URL("./web/", import.meta.url);
 const TYPES: Record<string, string> = {
-  js: "text/javascript; charset=utf-8", css: "text/css; charset=utf-8", txt: "text/plain; charset=utf-8", woff2: "font/woff2", png: "image/png",
+  js: "text/javascript; charset=utf-8", css: "text/css; charset=utf-8", txt: "text/plain; charset=utf-8", woff2: "font/woff2", jpg: "image/jpeg", webp: "image/webp",
 };
 
 export type Asset = { type: string; body: Buffer; gzip?: Buffer };

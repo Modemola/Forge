@@ -51,7 +51,7 @@ To put it online for free, create a Blueprint on [Render](https://render.com) fr
 
 ## The courtroom on screen
 
-`src/web/` holds the browser version, with no framework and no build step. `cast.js` draws every character in code and picks one from what the caller says. `stage.js` moves the camera, faces and gavel, using only transforms and opacity so that cheap phones keep up. Stage directions such as `[sighs]` change the speaker's face. When a caller says something serious, the room dims and the jokes stop there too. The fonts are Bowlby One and Rubik (SIL Open Font License, see `src/web/FONTS-LICENSE.txt`).
+`src/web/` holds the browser version, with no framework and no build step. Every character and the whole courtroom are 3D models written in code (`tools/models.js`), lit and photographed once by `tools/render.mjs`, so a phone only ever moves small pictures. `cast.js` picks a character from what the caller says and draws a live face on it: eyelids, brows, and a mouth that follows the words. `stage.js` moves the camera, faces and gavel, using only transforms and opacity so that cheap phones keep up. Stage directions such as `[sighs]` change the speaker's face. When a caller says something serious, the room dims and the jokes stop there too. The fonts are Bowlby One and Rubik (SIL Open Font License, see `src/web/FONTS-LICENSE.txt`).
 
 ## Privacy
 

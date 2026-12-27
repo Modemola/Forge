@@ -1,7 +1,7 @@
 // The courtroom engine. Everything that moves uses only transform and opacity,
 // which phones can animate without redrawing the page. Nothing loops while the
 // court is quiet, and slow devices are noticed and given less to do.
-import { clerk, judge, nameOf, thing } from "./cast.js";
+import { clerk, judge, nameOf, ready, thing } from "./cast.js";
 
 const still = matchMedia("(prefers-reduced-motion: reduce)");
 const SHOTS = {
@@ -23,18 +23,18 @@ const moodOf = (text) => {
 };
 
 export function createStage(root) {
-  root.innerHTML = `<div class="layer back"><div class="wall"></div><div class="rays"></div><div class="floor"></div>
-<div class="sign"><b>Order! Order!</b><span>No case too small</span></div>
-<div class="window" style="left:210px"></div><div class="window" style="left:1290px"></div></div>
-<div class="layer mid">
+  root.innerHTML = `<div class="layer back"><div class="set"></div>
+<div class="sign"><b>Order! Order!</b><span>No case too small</span></div></div>
+<div class="layer mid"><i class="spot"></i>
 <div class="actor" data-role="JUDGE">${judge()}</div><div class="wood bench"><b>The judge</b></div>
 <div class="actor" data-role="CLERK">${clerk()}</div><div class="wood desk"><b>Clerk</b></div>
 <div class="actor" data-role="WITNESS"></div><div class="wood stand"><b>Witness</b></div>
 <div class="actor" data-role="DEFENDANT"></div><div class="wood dock"><b>Defendant</b></div></div>
-<div class="layer front">${[0, 1, 2, 3, 4, 5, 6, 7, 8, 9].map((i) => `<i class="head h${i % 3}" style="left:${i * 210 - 290}px"></i>`).join("")}</div>
+<div class="layer front"><i class="crowd"></i></div><i class="shade"></i>
 <canvas></canvas><div class="burst" hidden></div><div class="verdict" hidden></div>
 <div class="curtain left"></div><div class="curtain right"></div>`;
   const $ = (selector) => root.querySelector(selector);
+  new Image().src = new URL("./objection.webp", import.meta.url).href;
   const actors = Object.fromEntries([...root.querySelectorAll(".actor")].map((node) => [node.dataset.role, node]));
   const layers = [[$(".back"), 0.55], [$(".mid"), 1], [$(".front"), 1.25]];
   const canvas = $("canvas");
@@ -49,7 +49,9 @@ export function createStage(root) {
   // Camera
 
   function aim(animate = true) {
-    const { w, h } = size;
+    const { w } = size;
+    // On a big screen the panel floats over the floor, and the camera allows for it.
+    const h = size.h - (parseFloat(getComputedStyle(root).getPropertyValue("--reserve")) || 0);
     // A wide screen has room for the neighbours, so it stands further back.
     const wide = w / h > 1.35 && shot !== SHOTS.WIDE;
     const scale = Math.max(Math.min(w / shot.w, h / (wide ? 720 : shot.h)), 0.2);
@@ -65,6 +67,7 @@ export function createStage(root) {
     if (shot === SHOTS[name]) return;
     shot = SHOTS[name] ?? SHOTS.WIDE;
     aim();
+    $(".spot").style.transform = `translate3d(${shot.x}px,0,0)`;
   }
   new ResizeObserver(([entry]) => {
     size = { w: entry.contentRect.width, h: entry.contentRect.height };
@@ -166,9 +169,15 @@ export function createStage(root) {
       tag.textContent = label;
       node.append(tag);
     }
-    node.classList.add("here");
-    animate(node, [{ translate: "0 320px", rotate: "-9deg" }, { translate: "0 -34px", rotate: "4deg", offset: 0.6 }, { translate: "0 0", rotate: "0deg" }], { duration: 620, easing: "cubic-bezier(.3,.7,.3,1)" });
+    node.classList.remove("here");
+    ready(node).then(() => {
+      if (node.dataset.kind !== kind) return;
+      node.classList.add("here");
+      climb(node);
+    });
   }
+  const climb = (node) =>
+    animate(node, [{ translate: "0 320px", rotate: "-9deg" }, { translate: "0 -34px", rotate: "4deg", offset: 0.6 }, { translate: "0 0", rotate: "0deg" }], { duration: 620, easing: "cubic-bezier(.3,.7,.3,1)" });
 
   return {
     seat,
@@ -177,6 +186,7 @@ export function createStage(root) {
     open(immediately = false) {
       root.classList.toggle("instant", immediately);
       root.classList.add("opened");
+      aim(false);
     },
     /** Someone starts a sentence. */
     speak(role, text) {
@@ -218,7 +228,7 @@ export function createStage(root) {
       if (calm) return;
       const burst = $(".burst");
       burst.hidden = false;
-      burst.innerHTML = "<span>Objection!</span>";
+      burst.innerHTML = `<img src="${new URL("./objection.webp", import.meta.url).href}" alt="" draggable="false">`;
       for (const role of ["JUDGE", "DEFENDANT", "CLERK"]) mood(role, "shock");
       shake(18);
       const show = animate(burst, [{ transform: "scale(.2) rotate(-14deg)", opacity: 0 }, { transform: "scale(1.12) rotate(-5deg)", opacity: 1, offset: 0.18 }, { transform: "scale(1) rotate(-6deg)", opacity: 1, offset: 0.78 }, { transform: "scale(1.25) rotate(-6deg)", opacity: 0 }], { duration: 950, easing: "ease-out" });

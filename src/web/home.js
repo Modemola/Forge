@@ -1,5 +1,5 @@
 // The front page: pick a thing, and it answers back.
-import { detect, LINES, nameOf, thing } from "./cast.js";
+import { detect, LINES, nameOf, ready, thing } from "./cast.js";
 
 const $ = (selector) => document.querySelector(selector);
 const actor = $(".demo .actor");
@@ -36,11 +36,17 @@ function show(kind, title, line, label) {
   name.textContent = title;
   bubble.textContent = line;
   for (const button of document.querySelectorAll(".shelf button")) button.setAttribute("aria-pressed", String(button.dataset.kind === kind));
+  const body = actor.firstChild;
+  actor.style.visibility = "hidden";
+  ready(actor).then(() => body === actor.firstChild && arrive());
+  if (!still) bubble.animate([{ transform: "scale(.86)", opacity: 0 }, { transform: "scale(1.02)", opacity: 1, offset: 0.7 }, { transform: "none" }], { duration: 300 });
+  flap(Math.min(26, line.length / 2.4));
+}
+function arrive() {
+  actor.style.visibility = "";
   if (!still) {
     actor.animate([{ transform: "translateY(70%) rotate(-7deg)" }, { transform: "translateY(-7%) rotate(3deg)", offset: 0.62 }, { transform: "none" }], { duration: 480, easing: "cubic-bezier(.3,.7,.3,1)" });
-    bubble.animate([{ transform: "scale(.86)", opacity: 0 }, { transform: "scale(1.02)", opacity: 1, offset: 0.7 }, { transform: "none" }], { duration: 300 });
   }
-  flap(Math.min(26, line.length / 2.4));
 }
 const star = (kind) => show(kind, LINES[kind][0], LINES[kind][1]);
 
@@ -49,7 +55,7 @@ for (const kind of kinds) {
   button.type = "button";
   button.dataset.kind = kind;
   button.setAttribute("aria-label", LINES[kind][0]);
-  button.innerHTML = thing(kind);
+  button.style.setProperty("--n", kinds.indexOf(kind));
   button.onclick = () => {
     clearInterval(timer);
     star(kind);
@@ -74,6 +80,8 @@ input?.addEventListener("input", () => {
 });
 
 star(kinds[0]);
+// The next few are fetched once the page has settled.
+(window.requestIdleCallback ?? setTimeout)(() => kinds.slice(1, 3).forEach((kind) => (new Image().src = new URL(`./${kind}.webp`, import.meta.url).href)));
 if (!still) {
   timer = setInterval(() => {
     const box = actor.getBoundingClientRect();

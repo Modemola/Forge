@@ -13,14 +13,14 @@ function page(title: string, body: string, { kind = "", script = "", head = "" }
 <title>${escape(title)}</title><meta name="theme-color" content="#ffc933">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23c91f30'/%3E%3Cpath d='M8 9h13v8H8zM14 17v9' fill='%23ffc933' stroke='%23fff' stroke-width='3'/%3E%3C/svg%3E">
 <link rel="preload" href="${asset("bowlby.woff2")}" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="${asset("court.css")}">${script ? `<link rel="modulepreload" href="${asset("cast.js")}"><script type="module" src="${asset(script)}"></script>` : ""}${head}
+<link rel="stylesheet" href="${asset("court.css")}">${script ? `<link rel="modulepreload" href="${asset("cast.js")}"><link rel="modulepreload" href="${asset("faces.js")}"><script type="module" src="${asset(script)}"></script>` : ""}${head}
 </head><body class="${kind}">${body}</body></html>`;
 }
 
 /** What a chat app shows when somebody shares a link. */
 function preview(site: string, title: string, description: string): string {
   return `<meta property="og:title" content="${escape(title)}"><meta property="og:description" content="${escape(description)}">${
-    site ? `<meta property="og:image" content="https://${escape(site)}${asset("share.png")}"><meta name="twitter:card" content="summary_large_image">` : ""}`;
+    site ? `<meta property="og:image" content="https://${escape(site)}${asset("share.jpg")}"><meta name="twitter:card" content="summary_large_image">` : ""}`;
 }
 
 const dial = (phone: string) => `tel:${escape(phone.replace(/[^+\d]/g, ""))}`;
@@ -52,7 +52,7 @@ export function homePage(phone: string, practice = false, site = ""): string {
   const pitch = "It takes the stand and defends itself. The judge rules in about three minutes.";
   return page(
     "Sue Anything",
-    `<header><div class="hero"><div class="pitch"><h1>Sue anything.</h1>
+    `<header><div class="hero"><div class="pitch"><h1><img src="${asset("title.webp")}" width="1133" height="420" alt="Sue anything." fetchpriority="high"></h1>
 <p>${pitch}</p>
 ${practice
     ? `<form class="sue" action="/practice" method="get"><label for="sue">What are you suing?</label><input id="sue" name="sue" maxlength="80" placeholder="my alarm clock" autocomplete="off" required><button>Sue it</button></form>`
@@ -67,7 +67,7 @@ ${practice
 <section><h2>Find your ruling</h2><form class="find" action="/ruling" method="get"><label for="id">Your six-digit case number</label>
 <input id="id" name="id" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" placeholder="123456" required><button class="blue">Open it</button></form></section></div></main>
 <footer><p>Every voice in court is AI, and an outside AI service processes what you say, so please keep private details out of it. This is comedy, not legal advice.</p></footer>`,
-    { kind: "home", script: "home.js", head: preview(site, "Sue anything.", pitch) },
+    { kind: "home", script: "home.js", head: `<link rel="preload" href="${asset("generator.webp")}" as="image">` + preview(site, "Sue anything.", pitch) },
   );
 }
 
