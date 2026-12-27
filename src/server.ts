@@ -4,6 +4,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import { pathToFileURL } from "node:url";
 import twilio from "twilio";
 import { WebSocketServer, type WebSocket } from "ws";
+import { spokenDigits, toAppeal, type Appeal } from "./appeal.ts";
 import type { Brain, Turn } from "./brain.ts";
 import { CourtCall, type Inbound, type Outbound } from "./call.ts";
 import { VOICES, type Role } from "./cast.ts";
@@ -22,7 +23,7 @@ export type ServerConfig = {
   maxCalls: number;
   maxPerNumber: number;
   brain: Brain;
-  judgeRuling: (turns: Turn[]) => Promise<Ruling>;
+  judgeRuling: (turns: Turn[], appeal?: Appeal) => Promise<Ruling>;
   store: RulingStore;
   /** Without this, callers are never asked and never remembered. */
   memories: MemoryStore | null;
@@ -36,14 +37,12 @@ const RECONNECT_MS = 20_000;
 const PRACTICE_SCRIPT = readFileSync(new URL("./practice.client.js", import.meta.url));
 const PRACTICE_PER_VISITOR = 15;
 const ROLE_OF = new Map(Object.entries(VOICES).map(([role, voice]) => [voice, role as Role]));
-const DIGITS = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine"];
 
 function farewell(id: string, host: string): Line[] {
-  const words = [...id].map((d) => DIGITS[Number(d)]);
-  const number = `${words.slice(0, 3).join(" ")}, ${words.slice(3).join(" ")}`;
+  const number = spokenDigits(id);
   const site = host.replace(/:\d+$/, "").replaceAll("-", " dash ").replaceAll(".", " dot ");
   return [
-    { role: "CLERK", text: `Your ruling is case ${number}. That's ${number}. Look it up at ${site}. All rise!` },
+    { role: "CLERK", text: `Your ruling is case ${number}. That's ${number}. Look it up at ${site}. And if anyone you know thinks the judge got it wrong, tell them to call and appeal. All rise!` },
   ];
 }
 
@@ -87,7 +86,7 @@ export function createCourt(config: ServerConfig) {
       200,
       "text/xml",
       `<?xml version="1.0" encoding="UTF-8"?>
-<Response><Connect><ConversationRelay url="wss://${escape(publicHost)}/court" language="en-US" ttsProvider="ElevenLabs" voice="${escape(VOICES.CLERK)}" interruptible="speech" interruptSensitivity="medium" ignoreBackchannel="true" echoPromptFiltering="true" turnDetection="${process.env.TURN_DETECTION === "false" ? "false" : "true"}" applicationReconnect="true" events="speaker-events" hints="Your Honor,objection,not guilty,countersue"/></Connect></Response>`,
+<Response><Connect><ConversationRelay url="wss://${escape(publicHost)}/court" language="en-US" ttsProvider="ElevenLabs" voice="${escape(VOICES.CLERK)}" interruptible="speech" interruptSensitivity="medium" ignoreBackchannel="true" echoPromptFiltering="true" turnDetection="${process.env.TURN_DETECTION === "false" ? "false" : "true"}" applicationReconnect="true" dtmfDetection="true" events="speaker-events" hints="Your Honor,objection,not guilty,countersue"/></Connect></Response>`,
     );
   }
 
@@ -115,7 +114,7 @@ export function createCourt(config: ServerConfig) {
     if (url.pathname === "/ruling") {
       const stored = await store.get((url.searchParams.get("id") ?? "").replace(/\D/g, ""));
       return stored
-        ? reply(res, 200, "text/html", rulingPage(stored))
+        ? reply(res, 200, "text/html", rulingPage(stored, config.phone, practicePerDay > 0))
         : reply(res, 404, "text/html", missingPage());
     }
     reply(res, 404, "text/html", missingPage());
@@ -125,7 +124,7 @@ export function createCourt(config: ServerConfig) {
   http.on("upgrade", (req, socket, head) => {
     const path = new URL(req.url ?? "/", "http://court").pathname;
     if (path === "/practice" && practicePerDay > 0 && sameOrigin(req)) {
-      sockets.handleUpgrade(req, socket, head, (ws) => practise(ws, visitor(req)));
+      sockets.handleUpgrade(req, socket, head, (ws) => practise(ws, visitor(req), new URL(req.url ?? "/", "http://court").searchParams.get("appeal") ?? ""));
       return;
     }
     const allowed =
@@ -138,7 +137,7 @@ export function createCourt(config: ServerConfig) {
   });
 
   /** A trial in the browser, with the browser standing in for Twilio. */
-  function practise(ws: WebSocket, from: string): void {
+  function practise(ws: WebSocket, from: string, appealId: string): void {
     const full =
       live.size >= config.maxCalls ||
       overDailyLimit(`practice:${from}`, PRACTICE_PER_VISITOR) ||
@@ -151,7 +150,7 @@ export function createCourt(config: ServerConfig) {
     const send = (message: Outbound) =>
       tell(message.type === "config" ? { type: "speaker", role: ROLE_OF.get(message.language.voice) } : message);
     const sessionId = `practice-${randomBytes(12).toString("hex")}`;
-    const started = begin(sessionId, "", send, (id) => tell({ type: "ruling", id }));
+    const started = begin(sessionId, "", send, (id) => tell({ type: "ruling", id }), appealId);
     started.catch((error) => {
       console.error("Could not start practice:", error);
       ws.close(1011);
@@ -229,24 +228,30 @@ export function createCourt(config: ServerConfig) {
     ws.on("error", (error) => console.warn("Socket error:", error.message));
   }
 
-  async function begin(sessionId: string, from: string, send: (message: Outbound) => void, onDecided?: (id: string) => void): Promise<CourtCall> {
+  async function begin(sessionId: string, from: string, send: (message: Outbound) => void, onDecided?: (id: string) => void, appealId = ""): Promise<CourtCall> {
     const id = await store.reserve();
     const key = memories?.key(from) ?? null;
     const memory = key ? await memories!.get(key) : null;
     let ruling: Promise<Ruling> | null = null;
+    const findCase = async (wanted: string) => {
+      const stored = await store.latest(wanted);
+      return stored && toAppeal(stored);
+    };
+    const appealing = appealId ? await findCase(appealId) : null;
     const call = new CourtCall({
       send,
+      findCase,
       brain: config.brain,
       farewell: farewell(id, publicHost),
       soundUrl: (sound) => `${onDecided ? "" : `https://${publicHost}`}/sounds/${sound}.wav`,
-      onVerdict: (turns) => {
+      onVerdict: (turns, appeal) => {
         onDecided?.(id);
-        ruling = config.judgeRuling(turns).catch((error) => {
+        ruling = config.judgeRuling(turns, appeal).catch((error) => {
           console.error("Ruling failed:", error instanceof Error ? error.message : error);
           return SEALED;
         });
         ruling
-          .then((card) => store.save(id, card))
+          .then((card) => store.save(id, card, appeal))
           .catch((error) => console.error("Could not save the ruling:", error));
       },
       ...(memory && { memory }),
@@ -269,7 +274,7 @@ export function createCourt(config: ServerConfig) {
       if (!ruling) void store.discard(id);
     };
     live.set(sessionId, call);
-    call.open();
+    call.open(appealing ?? undefined);
     return call;
   }
 

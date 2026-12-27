@@ -225,7 +225,7 @@ $("start").onclick = () => {
   $("controls").hidden = false;
   document.body.classList.add("playing");
   setStatus("Entering the court");
-  socket = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/practice`);
+  socket = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/practice${location.search}`);
   socket.onmessage = (event) => receive(JSON.parse(event.data));
   socket.onclose = (event) => {
     if (over) return;

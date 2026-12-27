@@ -1,3 +1,4 @@
+import type { Appeal } from "./appeal.ts";
 import { script, type Brain, type Scene, type Turn } from "./brain.ts";
 import { parseRuling, RULING_FIELDS, RULING_PROMPT, SCHEMA, transcript, type Ruling } from "./ruling.ts";
 import { SYSTEM_PROMPT } from "./script.ts";
@@ -198,7 +199,7 @@ export class FallbackBrain implements Brain {
   }
 }
 
-export async function writeFreeRuling(turns: Turn[], providers: Provider[], pauseMs = 20_000): Promise<Ruling> {
+export async function writeFreeRuling(turns: Turn[], providers: Provider[], pauseMs = 20_000, appeal?: Appeal): Promise<Ruling> {
   let failure: unknown = new Error("No AI service is configured");
   // Nobody is waiting on the line for this, so if every service is busy we can
   // let the limits, which are per minute, clear before trying again.
@@ -211,7 +212,7 @@ export async function writeFreeRuling(turns: Turn[], providers: Provider[], paus
           response_format: { type: "json_schema", json_schema: { name: "ruling", strict: true, schema: SCHEMA } },
           messages: [
             { role: "system", content: `${RULING_PROMPT}\n\nReply with one JSON object with these string fields:\n${RULING_FIELDS}` },
-            { role: "user", content: `<transcript>\n${transcript(turns).replace(/[<>]/g, " ")}\n</transcript>` },
+            { role: "user", content: `<transcript>\n${transcript(turns, appeal).replace(/[<>]/g, " ")}\n</transcript>` },
           ],
         },
         AbortSignal.timeout(12_000),

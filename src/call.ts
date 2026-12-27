@@ -1,3 +1,6 @@
+import {
+  appealOpening, caseNumber, NO_SUCH_CASE, wantsAppeal, WHICH_CASE, type Appeal,
+} from "./appeal.ts";
 import type { Brain, Segment, Turn } from "./brain.ts";
 import { VOICES, type Role } from "./cast.ts";
 import {
@@ -24,6 +27,7 @@ export type Inbound = {
   utteranceUntilInterrupt?: string;
   name?: string;
   value?: unknown;
+  digit?: string;
   description?: string;
 };
 
@@ -31,7 +35,9 @@ export type CallOptions = {
   send: (message: Outbound) => void;
   brain: Brain;
   /** Called once, when the verdict has been delivered. */
-  onVerdict?: (turns: Turn[]) => void;
+  onVerdict?: (turns: Turn[], appeal?: Appeal) => void;
+  /** Looks up an earlier ruling, so that a caller can appeal it. */
+  findCase?: (id: string) => Promise<Appeal | null>;
   /** Spoken after the verdict, such as where to find the ruling. */
   farewell?: Line[];
   /** What we kept from last time, if the caller agreed to that. */
@@ -71,7 +77,7 @@ const TIMING: Timing = {
 };
 
 export class CourtCall {
-  readonly trial: Trial;
+  trial: Trial;
   readonly turns: Turn[] = [];
 
   #options: CallOptions;
@@ -93,6 +99,10 @@ export class CourtCall {
   #cared = false;
   #forgotten = false;
   #stalls = 0;
+  #appeal: Appeal | undefined;
+  /** The clerk is waiting for a case number, or looking one up. */
+  #docket: "closed" | "asked" | "searching" = "closed";
+  #keys = "";
 
   #playUntil = 0;
   #speaking = false;
@@ -123,10 +133,58 @@ export class CourtCall {
     return this.#generation !== null;
   }
 
-  open(): void {
+  open(appeal?: Appeal): void {
+    if (appeal) return this.#openAppeal(appeal);
     this.#play("gavel");
     this.#say(this.#options.memory ? welcomeBack(this.#options.memory) : OPENING);
     this.#listen();
+  }
+
+  #openAppeal(appeal: Appeal): void {
+    this.#appeal = appeal;
+    this.#docket = "closed";
+    this.trial = new Trial(Date.now(), undefined, appeal.winner === "plaintiff" ? "defendant" : "plaintiff", true);
+    this.#play("gavel");
+    this.#say(appealOpening(appeal));
+    this.#listen();
+  }
+
+  /** True if these words were about finding an old case, and have been dealt with. */
+  #atTheDocket(said: string): boolean {
+    const { findCase } = this.#options;
+    if (this.#docket === "searching") return true;
+    if (!findCase || this.#appeal || this.turns.length || soundsSerious(said)) return false;
+    const id = caseNumber(said);
+    if (!wantsAppeal(said) && !(id && this.#docket === "asked")) {
+      this.#docket = "closed";
+      return false;
+    }
+    if (!id) {
+      this.#docket = "asked";
+      this.#say(WHICH_CASE);
+      this.#listen();
+      return true;
+    }
+    this.#docket = "searching";
+    void findCase(id).catch(() => null).then((appeal) => {
+      if (this.#ended) return;
+      if (appeal) return this.#openAppeal(appeal);
+      this.#docket = "asked";
+      this.#say(NO_SUCH_CASE);
+      this.#listen();
+    });
+    return true;
+  }
+
+  /** Six keys on the phone's keypad are a case number. */
+  #pressed(digit: string): void {
+    if (!/^\d$/.test(digit) || this.turns.length || this.#appeal) return;
+    this.#keys += digit;
+    this.#listen();
+    if (this.#keys.length < 6) return;
+    const id = this.#keys;
+    this.#keys = "";
+    void this.#respond(`Appeal case ${id}`);
   }
 
   /** Points the call at a new socket after a dropped connection. */
@@ -143,6 +201,9 @@ export class CourtCall {
         break;
       case "interrupt":
         this.#interrupted(message.utteranceUntilInterrupt ?? "");
+        break;
+      case "dtmf":
+        this.#pressed(message.digit ?? "");
         break;
       case "info":
         if (message.name === "agentSpeaking") this.#speaker(isOn(message.value));
@@ -200,8 +261,10 @@ export class CourtCall {
       return;
     }
 
+    if (this.#atTheDocket(said)) return;
+
     const phase = this.trial.phase();
-    const turn: Turn = { caller: said, cue: direction(this.trial, phase, this.#cutOff, this.#forgotten ? undefined : this.#options.memory), spoken: [] };
+    const turn: Turn = { caller: said, cue: direction(this.trial, phase, this.#cutOff, this.#forgotten ? undefined : this.#options.memory, this.#appeal), spoken: [] };
     this.#cutOff = null;
     this.turns.push(turn);
 
@@ -222,7 +285,7 @@ export class CourtCall {
     this.#failures = 0;
     if (this.#closing) {
       this.#play("gavel");
-      this.#options.onVerdict?.(this.turns);
+      this.#options.onVerdict?.(this.turns, this.#appeal);
       return this.#afterVerdict();
     }
     this.#listen();

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { appealOpening, caseNumber, type Appeal } from "../src/appeal.ts";
 import { ScriptedBrain, toMessages } from "../src/brain.ts";
 import { trimToHeard } from "../src/call.ts";
 import { parseRuling } from "../src/ruling.ts";
@@ -300,4 +301,60 @@ test("a returning caller gets a different twist, and whoever lost gets the tie",
     assert.equal(call.trial.tie, "plaintiff");
     call.dispose();
   }
+});
+
+const APPEAL: Appeal = {
+  id: "588824", title: "The Plaintiff v. A Generator", thing: "the generator", winner: "plaintiff",
+  reason: "It was loud.", sentence: "Rest from midnight.", quote: "I am community service.", round: 1,
+};
+
+test("case numbers are understood however they are said", () => {
+  for (const text of ["appeal 588-824", "case 588824 please", "five eight eight, eight two four", "five double eight eight two four", "5 8 8 8 2 4."])
+    assert.equal(caseNumber(text), "588824", text);
+  for (const text of ["I hit it seven times", "call me on 08031234567", "2 or 3"]) assert.equal(caseNumber(text), null, text);
+});
+
+test("a caller can appeal by voice, and speaks for whoever lost", async () => {
+  const brain = new FakeBrain("@JUDGE Go on?", "@JUDGE And?", "@JUDGE Well?", "@JUDGE Overturned. Court is adjourned.");
+  let decided: Appeal | undefined;
+  const { call, sent, say } = start(brain, {
+    findCase: async (id) => (id === APPEAL.id ? APPEAL : null),
+    onVerdict: (_turns, appeal) => (decided = appeal),
+  });
+  say("I want to appeal");
+  assert.match(heard(sent).at(-1)!, /What's the case number/);
+  say("one two three four five six");
+  await until(() => heard(sent).at(-1)!.includes("sue something of your own"));
+  say("five double eight, eight two four");
+  await until(() => heard(sent).at(-1)!.includes("You now speak for the generator"));
+  assert.equal(brain.scenes.length, 0);
+  for (let i = 1; i <= 4; i++) {
+    say("It gave the whole street light");
+    await until(() => brain.scenes.length === i && !call.busy);
+  }
+  assert.deepEqual(brain.scenes.map((s) => s.phase), ["testimony", "cross", "surprise", "verdict"]);
+  assert.match(brain.scenes[0]!.turns[0]!.cue, /counsel for the generator/);
+  await until(() => call.ended);
+  assert.equal(decided?.id, "588824");
+});
+
+test("a case number can be typed on the keypad", async () => {
+  const { call, sent } = start(new FakeBrain(), { findCase: async () => APPEAL });
+  for (const digit of "588824") call.handle({ type: "dtmf", digit });
+  await until(() => heard(sent).at(-1)!.includes("Why was I wrong?"));
+  call.dispose();
+});
+
+test("suing something still works when the caller changes their mind about appealing", async () => {
+  const brain = new FakeBrain();
+  const { call, say } = start(brain, { findCase: async () => null });
+  say("appeal");
+  say("actually I'm suing my kettle");
+  await until(() => brain.scenes.length === 1);
+  assert.equal(brain.scenes[0]!.turns[0]!.caller, "actually I'm suing my kettle");
+  call.dispose();
+});
+
+test("when the thing won, the appeal speaks for the plaintiff", () => {
+  assert.match(appealOpening({ ...APPEAL, winner: "defendant" })[1]!.text, /found for the generator. You now speak for the plaintiff/);
 });

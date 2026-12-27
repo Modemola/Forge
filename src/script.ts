@@ -1,3 +1,4 @@
+import { APPEAL_DIRECTIONS, appealBrief, type Appeal } from "./appeal.ts";
 import type { Role } from "./cast.ts";
 import type { Memory } from "./memory.ts";
 import type { Phase, Trial, Twist } from "./trial.ts";
@@ -220,7 +221,7 @@ const DIRECTIONS: Record<Exclude<Phase, "surprise">, string> = {
   heart:
     "Decide in your note whether the caller has said something real about their own life, such as a big change, not sleeping, having nobody around, or being stretched thin. Being annoyed, or a power cut, a queue or a bill on its own, is not that. If they did, first look at their last words. If those were a joke, an accusation or an excuse, the judge answers that in one funny line. Then slow down: the defendant drops its pride for one plain sentence, says what it saw in ordinary words, such as 'You have not slept since I started', and admits its own part in it. No metaphors, no poetry, and do not begin with 'I noticed'. Do not name a feeling such as lonely or sad. Then the judge asks one plain question of under ten words. If they did not, which is usual, do not go soft at all: stay funny, have the defendant either make its strongest closing point against the caller's biggest confession or, if the caller has just won the point, wriggle, and have the judge ask what they want from this court.",
   verdict:
-    "Deliver the verdict now, in 35 to 60 words. The side with the higher score in your notes wins, whoever that is. Evidence beats a joke, and expecting a thing to do what it promised is never the caller's fault. The judge finds for that side and gives one short reason built on the caller's own funniest words, or an unused line from your notes. Then the sentence. If the caller won, the thing gets a short, fitting punishment, and the caller gets a small duty to go with it. If the caller lost, only they are sentenced. The caller's part is one small, specific, safe and free thing the caller can really do tonight or this week. Never anything about leaving doors open, meeting strangers, food, medicine or spending money. If something real came up, the sentence quietly helps with it, without saying so. The defendant gets one last short line, and the judge may answer it. End with: Court is adjourned. Ask no question.",
+    "Deliver the verdict now, in 35 to 60 words. The side with the higher score in your notes wins, whoever that is. Evidence beats a joke, and expecting a thing to do what it promised is never the caller's fault. The judge finds for that side and gives one short reason built on the caller's own funniest words, or an unused line from your notes. Then the sentence. If the caller won, the thing gets a short, fitting punishment, and the caller gets a small duty to go with it. If the caller lost, only they are sentenced. The caller's part is one small, specific, safe and free thing the caller can really do tonight or this week. Never anything about leaving doors open, meeting strangers, food, medicine or spending money. If something real came up, the sentence quietly helps with it, without saying so. The defendant gets one last short line, and the judge may answer it. The judge, and nobody else, ends with: Court is adjourned. Ask no question.",
 };
 
 const NOTE_REMINDER =
@@ -228,11 +229,15 @@ const NOTE_REMINDER =
 
 const CARE_DIRECTION = `The comedy is paused because the caller may be in distress or danger. Use only @CLERK, speaking warmly in one to three short, plain sentences. Listen first and respond to what they said. If they may be in danger or thinking about suicide, encourage them to contact their local emergency number now, or find a free helpline for their country at find a helpline dot com, and to reach someone they trust. Be honest that you are an A I and not a counselor. Make no jokes and give no verdict. If they clearly say they were joking or are fine, begin with @RESUME, acknowledge it kindly in one line, and have the judge pick the case back up with a question.`;
 
-export function direction(trial: Trial, phase: Phase, cutOff: Role | null, memory?: Memory): string {
+export function direction(trial: Trial, phase: Phase, cutOff: Role | null, memory?: Memory, appeal?: Appeal): string {
   if (trial.care) return CARE_DIRECTION;
   const parts = [phase === "surprise" ? TWIST_DIRECTIONS[trial.twist] : DIRECTIONS[phase], NOTE_REMINDER];
+  if (appeal && phase !== "heart") {
+    parts[0] = APPEAL_DIRECTIONS[phase];
+    parts.unshift(appealBrief(appeal));
+  }
   if (phase === "verdict") parts.push(`If it is truly too close to call, find for the ${trial.tie}.`);
-  if (memory && phase === "testimony") {
+  if (memory && !appeal && phase === "testimony") {
     parts.push(
       `This caller has been here before. That case was "${memory.title}", and the ${memory.winner} won. The judge has already greeted them with: "${memory.greeting}" You may bring that case back once, later in the trial, if it fits.`,
     );

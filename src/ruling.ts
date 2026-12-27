@@ -2,6 +2,7 @@ import { randomInt } from "node:crypto";
 import { mkdir, readFile, readdir, rename, stat, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import Anthropic from "@anthropic-ai/sdk";
+import { client as clientOf, type Appeal } from "./appeal.ts";
 import { MODEL, type Turn } from "./brain.ts";
 
 export type Ruling = {
@@ -12,15 +13,24 @@ export type Ruling = {
   sentence: string;
   quote: string;
   quoteBy: string;
+  /** What was sued, for anyone who appeals. */
+  thing: string;
   /** The judge's greeting if this caller returns. Not part of the public card. */
   memory: string;
 };
 
-export type StoredRuling = { id: string; status: "pending" | "ready"; date: string; ruling?: Omit<Ruling, "memory"> };
+export type StoredRuling = { id: string; status: "pending" | "ready"; date: string; ruling?: Omit<Ruling, "memory">;
+  /** Set when this ruling decided an appeal. */
+  appealOf?: string;
+  overturned?: boolean;
+  round?: number;
+  /** Set when this ruling was itself appealed later. */
+  appealedBy?: string;
+};
 
 const KEEP_MS = 60 * 24 * 60 * 60 * 1000;
 
-const FIELDS = ["title", "charge", "winner", "reason", "sentence", "quote", "quoteBy", "memory"] as const;
+const FIELDS = ["title", "charge", "winner", "reason", "sentence", "quote", "quoteBy", "thing", "memory"] as const;
 
 export const SCHEMA = {
   type: "object",
@@ -34,6 +44,7 @@ export const SCHEMA = {
     sentence: { type: "string", description: "The sentence handed down, one sentence" },
     quote: { type: "string", description: "The funniest line of the trial, word for word, under 25 words. Never a gentle or sincere line" },
     quoteBy: { type: "string", description: 'Who said it, such as "The alarm clock"' },
+    thing: { type: "string", description: 'What was sued, in two to five plain words that fit mid-sentence, such as "the alarm clock" or "Mondays". No brands' },
     memory: {
       type: "string",
       description:
@@ -50,9 +61,13 @@ export const RULING_FIELDS = Object.entries(SCHEMA.properties)
   .map(([name, field]) => `${name}: ${"description" in field ? field.description : field.enum.join(" or ")}`)
   .join("\n");
 
-export function transcript(turns: Turn[]): string {
-  return turns
-    .flatMap((turn) => [`PLAINTIFF: ${turn.caller}`, ...turn.spoken.map((s) => `${s.role}: ${s.text}`)])
+export function transcript(turns: Turn[], appeal?: Appeal): string {
+  const caller = appeal ? "COUNSEL" : "PLAINTIFF";
+  const heading = appeal
+    ? `This was an appeal against the ruling in "${appeal.title}", which the ${appeal.winner} had won. COUNSEL spoke for ${clientOf(appeal)}. "Winner" still means the plaintiff who first sued, or the defendant, ${appeal.thing}.\n`
+    : "";
+  return heading + turns
+    .flatMap((turn) => [`${caller}: ${turn.caller}`, ...turn.spoken.map((s) => `${s.role}: ${s.text}`)])
     .join("\n");
 }
 
@@ -65,13 +80,13 @@ export function parseRuling(json: string): Ruling {
   return value as Ruling;
 }
 
-export async function writeRuling(turns: Turn[], client = new Anthropic({ timeout: 45_000 })): Promise<Ruling> {
+export async function writeRuling(turns: Turn[], appeal?: Appeal, client = new Anthropic({ timeout: 45_000 })): Promise<Ruling> {
   const message = await client.beta.messages.create({
     model: MODEL,
     max_tokens: 4000,
     output_config: { effort: "low", format: { type: "json_schema", schema: SCHEMA } },
     system: RULING_PROMPT,
-    messages: [{ role: "user", content: `<transcript>\n${transcript(turns)}\n</transcript>` }],
+    messages: [{ role: "user", content: `<transcript>\n${transcript(turns, appeal)}\n</transcript>` }],
     betas: ["server-side-fallback-2026-07-01"],
     fallbacks: "default",
   });
@@ -88,6 +103,7 @@ export const SEALED: Ruling = {
   sentence: "The defendant must think about what it has done.",
   quote: "Court is adjourned.",
   quoteBy: "The judge",
+  thing: "the defendant",
   memory: "You again.",
 };
 
@@ -117,10 +133,31 @@ export class RulingStore {
     }
   }
 
-  async save(id: string, { memory: _private, ...ruling }: Ruling): Promise<void> {
+  async save(id: string, { memory: _private, ...ruling }: Ruling, appeal?: Appeal): Promise<void> {
     const ready: StoredRuling = { id, status: "ready", date: new Date().toISOString(), ruling };
-    await writeFile(`${this.#path(id)}.tmp`, JSON.stringify(ready));
-    await rename(`${this.#path(id)}.tmp`, this.#path(id));
+    if (!appeal) return this.#write(ready);
+    // It is still the same case, so the name does not change.
+    const same = { ...ruling, title: appeal.title, thing: appeal.thing };
+    const overturned = ruling.winner !== appeal.winner;
+    await this.#write({ ...ready, ruling: same, appealOf: appeal.id, overturned, round: appeal.round });
+    const earlier = await this.get(appeal.id);
+    if (earlier && !earlier.appealedBy) await this.#write({ ...earlier, appealedBy: id });
+  }
+
+  /** The ruling that stands now, after any appeals. */
+  async latest(id: string): Promise<StoredRuling | null> {
+    let current = await this.get(id);
+    for (let i = 0; i < 100 && current?.appealedBy; i++) {
+      const next = await this.get(current.appealedBy);
+      if (next?.status !== "ready") break;
+      current = next;
+    }
+    return current;
+  }
+
+  async #write(stored: StoredRuling): Promise<void> {
+    await writeFile(`${this.#path(stored.id)}.tmp`, JSON.stringify(stored));
+    await rename(`${this.#path(stored.id)}.tmp`, this.#path(stored.id));
   }
 
   async discard(id: string): Promise<void> {

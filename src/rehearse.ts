@@ -1,4 +1,5 @@
 /** Runs written cases against the live AI, for judging the comedy: npm run rehearse -- clock knee */
+import type { Appeal } from "./appeal.ts";
 import { CourtCall } from "./call.ts";
 import { chooseServices } from "./services.ts";
 import type { Twist } from "./trial.ts";
@@ -68,7 +69,47 @@ const CASES: Record<string, string[]> = {
     "I didn't tell anybody, I just ran out",
     "they should just be clean, that's all",
   ],
+  knee: ["My knee. It clicks every time I stand up, in front of people", "no I don't exercise, what has that got to do with it", "I did buy running shoes", "they're in the box", "I want it to be quiet in meetings"],
+  socks: ["I'm suing socks, one always disappears", "I put two in the machine, I counted", "okay I didn't count", "I just wear odd ones now, nobody has noticed", "I want them all back"],
+  gym: ["my gym membership, it takes my money every month", "I went in January", "I had a cold", "it's near my house, that's why I chose it", "I'll go tomorrow honestly"],
+  traffic: ["I'm suing traffic, two hours every morning", "I leave at eight like everybody", "I can't leave earlier, I like my sleep", "I sing in the car if you must know", "I just want one free road"],
+  autocorrect: ["autocorrect. It changed 'I'll be late' to 'I'll be latte' and I sent it to my whole team", "I don't check, who checks", "I kept it, they call me latte now", "I kind of like it", "an apology"],
+  garri: ["I dey sue garri, e finish too fast", "na only me dey the house", "okay I dey soak am for night small", "with sugar and groundnut, na normal thing", "make e last one month abeg"],
+  mirror: ["the mirror in my bathroom, it makes me look tired", "the lighting is different in there", "I only look for like ten minutes", "I just turned forty", "I want it to lie a bit"],
+  plant: ["my plant died after two weeks, the label said unkillable", "I watered it, I think once", "it didn't say anything to me", "I named it Gerald", "I want a refund on Gerald"],
+  sleep: ["I'm suing sleep, it never comes at night but it comes at three in the afternoon in meetings", "I only have coffee until six", "the meeting was about spreadsheets", "yes I snored", "I want them to swap"],
+  wifi: ["my wifi drops whenever I'm winning", "I wasn't losing, I was about to win", "it works fine for emails, that's suspicious isn't it", "my little brother beats me anyway", "I want a rematch"],
+  silent: ["um", "I don't know, what do people sue", "my chair I guess", "it squeaks", "make it stop"],
   boss: ["I want to sue my boss Kevin, he's an idiot", "fine, his emails then, the eleven pm ones", "he puts per my last email", "I answer them, yeah, in bed", "I'd like my evenings back"],
+};
+
+const APPEALS: Record<string, { appeal: Appeal; lines: string[] }> = {
+  "appeal-generator": {
+    appeal: {
+      id: "588824", title: "The Plaintiff v. A Generator", thing: "the neighbour's generator", winner: "plaintiff", round: 1,
+      reason: "Three weeks without sleep is not normal.", sentence: "The generator must rest from midnight.",
+      quote: "I will rest when the fuel finish.",
+    },
+    lines: [
+      "My lord that generator dey help everybody, na him dey charge the plaintiff phone sef",
+      "Yes now, every evening e go come my house with extension",
+      "That one na lie, the extension na my own",
+      "Make the plaintiff pay for the light wey e don enjoy",
+    ],
+  },
+  "appeal-battery": {
+    appeal: {
+      id: "588825", title: "The Plaintiff v. A Phone Battery", thing: "the phone battery", winner: "defendant", round: 1,
+      reason: "Two voice notes took forty-four minutes.", sentence: "Screen off by ten and look at the ceiling.",
+      quote: "Network no fit talk forty minutes for your mouth.",
+    },
+    lines: [
+      "The box said all day battery life. All day. It dies at lunch.",
+      "I have the box right here",
+      "well he does talk a lot, I'll give you that",
+      "a promise on a box is still a promise",
+    ],
+  },
 };
 
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -78,6 +119,7 @@ const chosen = process.argv.slice(2);
 
 for (const name of chosen.length ? chosen : Object.keys(CASES)) {
   console.log(`\n===== ${name} =====`);
+  const appealed = APPEALS[name];
   let decided = false;
   let ruling: Promise<unknown> = Promise.resolve(null);
   let firstWord = 0;
@@ -89,15 +131,15 @@ for (const name of chosen.length ? chosen : Object.keys(CASES)) {
     },
     brain: services.brain,
     ...(process.env.TWIST && { twist: process.env.TWIST as Twist }),
-    onVerdict: (turns) => {
+    onVerdict: (turns, appeal) => {
       decided = true;
-      ruling = services.judgeRuling(turns).catch((error) => String(error));
+      ruling = services.judgeRuling(turns, appeal).catch((error) => String(error));
     },
-    timing: { msPerChar: 0, settleMs: 50, silenceMs: 600_000 },
+    timing: { msPerChar: 0, settleMs: 50, silenceMs: 600_000, stallMs: 600_000 },
   });
   console.log(`(twist: ${call.trial.twist}, a tie goes to the ${call.trial.tie})`);
-  call.open();
-  for (const line of CASES[name] ?? []) {
+  call.open(appealed?.appeal);
+  for (const line of appealed?.lines ?? CASES[name] ?? []) {
     if (decided || call.ended) break;
     firstWord = 0;
     const asked = Date.now();

@@ -19,6 +19,8 @@ p{margin:0 0 12px}
 .stamp{display:inline-block;margin:20px 0 4px;padding:6px 14px;border:3px solid var(--stamp);color:var(--stamp);font-size:22px;font-weight:bold;transform:rotate(-3deg)}
 blockquote{margin:24px 0 0;padding-top:20px;border-top:1px solid #1d243333;font-size:22px;font-style:italic}
 cite{display:block;font-size:16px;font-style:normal;margin-top:6px}
+.appeal{margin-top:28px;padding-top:4px;border-top:1px solid #1d243333}
+.button{display:inline-block;background:var(--bench);color:#fff;padding:10px 16px;border-radius:4px;text-decoration:none}
 footer{margin-top:28px;font-size:15px;color:#4b5262}
 a{color:var(--bench)}
 .phone{font-size:30px;font-weight:bold;white-space:nowrap}
@@ -66,6 +68,7 @@ export function homePage(phone: string, practice = false): string {
     `<h1>Sue anything. It has to defend itself.</h1>
 <p>Call the court and sue your alarm clock, your knee or Mondays. The thing you sue takes the stand, and the judge gives a verdict in about three minutes.</p>
 ${number}
+<p>To appeal somebody else's case, call and say “appeal” with the case number.</p>
 ${practice ? '<p><a href="/practice">Try it in your browser</a></p>' : ""}
 <form action="/ruling" method="get"><label for="id">Find your ruling by case number</label>
 <input id="id" name="id" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" placeholder="123456" required> <button>Open ruling</button></form>
@@ -73,7 +76,7 @@ ${practice ? '<p><a href="/practice">Try it in your browser</a></p>' : ""}
   );
 }
 
-export function rulingPage(stored: StoredRuling): string {
+export function rulingPage(stored: StoredRuling, phone = "", practice = false): string {
   const { ruling } = stored;
   if (stored.status === "pending" || !ruling) {
     return page(
@@ -83,15 +86,37 @@ export function rulingPage(stored: StoredRuling): string {
     );
   }
   const won = ruling.winner === "plaintiff";
+  const dashed = `${stored.id.slice(0, 3)}-${stored.id.slice(3)}`;
+  const loser = won ? ruling.thing || "the defendant" : "the plaintiff";
+  const stamp = stored.appealOf
+    ? stored.overturned ? "Overturned on appeal" : "Upheld on appeal"
+    : won ? "Plaintiff wins" : "Not guilty";
+  const appeal = stored.appealedBy
+    ? `<h2>This ruling was appealed</h2><p><a href="/ruling?id=${escape(stored.appealedBy)}">See what happened next</a></p>`
+    : `<h2>Was ${escape(loser)} robbed?</h2>
+<p>Take the case yourself. You speak for ${escape(loser)}, and the judge can change the verdict.</p>
+${phone ? `<p>Call <a href="tel:${escape(phone.replace(/[^+\d]/g, ""))}">${escape(phone)}</a> and say “appeal ${escape(dashed)}”.</p>` : ""}
+${practice ? `<p><a class="button" href="/practice?appeal=${escape(stored.id)}">Appeal in your browser</a></p>` : ""}`;
   return page(
     ruling.title,
-    `<p>Case ${escape(stored.id.slice(0, 3))}-${escape(stored.id.slice(3))}</p>
+    `<p>Case ${escape(dashed)}${stored.round ? `, appeal ${stored.round}` : ""}</p>
 <h1>${escape(ruling.title)}</h1>
 <h2>Charge</h2><p>${escape(ruling.charge)}</p>
-<div class="stamp">${won ? "Plaintiff wins" : "Not guilty"}</div>
+<div class="stamp">${stamp}</div>
 <h2>Reason</h2><p>${escape(ruling.reason)}</p>
 <h2>Sentence</h2><p>${escape(ruling.sentence)}</p>
 <blockquote>“${escape(ruling.quote)}”<cite>${escape(ruling.quoteBy)}</cite></blockquote>
+<section class="appeal">${appeal}
+<button id="share" type="button">Send this to someone</button></section>
+<script>
+document.getElementById("share").onclick = async (event) => {
+  const link = { title: document.title, text: "The court has ruled. Do you agree?", url: location.href };
+  try {
+    if (navigator.share) await navigator.share(link);
+    else { await navigator.clipboard.writeText(link.url); event.target.textContent = "Link copied"; }
+  } catch {}
+};
+</script>
 <footer><a href="/">Sue something yourself</a>. A comedy court with AI voices, not legal advice.</footer>`,
     `<meta name="robots" content="noindex"><meta property="og:title" content="${escape(ruling.title)}"><meta property="og:description" content="${escape(ruling.sentence)}">`,
   );

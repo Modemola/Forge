@@ -24,7 +24,7 @@ before(async () => {
   dir = await mkdtemp(join(tmpdir(), "court-"));
   memories = new MemoryStore("secret", join(dir, "memories"));
   court = createCourt({
-    publicHost: HOST, phone: "+1 555 010 0199", authToken: TOKEN, maxCalls: 2, maxPerNumber: 2, practicePerDay: 3,
+    publicHost: HOST, phone: "+1 555 010 0199", authToken: TOKEN, maxCalls: 2, maxPerNumber: 2, practicePerDay: 5,
     brain: new ScriptedBrain(), store: new RulingStore(join(dir, "rulings")), memories,
     judgeRuling: async () => ({ ...SEALED, title: "<b>Clock</b>", memory: "You again. The clock sends its regards." }),
   });
@@ -204,4 +204,31 @@ test("without a way to check Twilio's signature, the phone line stays closed", a
   assert.equal((await fetch(`${at}/practice`)).status, 404);
   closed.http.closeAllConnections();
   closed.http.close();
+});
+
+test("an appeal overturns a ruling, links the two, and the next appeal goes to the newest", async () => {
+  const store = new RulingStore(join(dir, "rulings"));
+  const first = await store.reserve();
+  await store.save(first, { ...SEALED, title: "The Plaintiff v. A Kettle", thing: "the kettle", winner: "defendant" });
+  const page = await (await fetch(`http://localhost:${port}/ruling?id=${first}`)).text();
+  assert.match(page, /Was the plaintiff robbed\?/);
+
+  const ws = new WebSocket(`ws://localhost:${port}/practice?appeal=${first}`, { headers: { origin: `http://localhost:${port}` } });
+  const sent: { type: string; id?: string; token?: string }[] = [];
+  ws.on("message", (data) => sent.push(JSON.parse(String(data))));
+  await until(() => sent.some((m) => m.token?.includes("Why was I wrong?")));
+  for (let turn = 0; turn < 4; turn++) {
+    ws.send(JSON.stringify({ type: "prompt", voicePrompt: "It boiled dry", last: true }));
+    await wait(60);
+  }
+  await until(() => sent.some((m) => m.type === "ruling"));
+  const second = sent.find((m) => m.type === "ruling")!.id!;
+  await wait(50);
+  const after = await (await fetch(`http://localhost:${port}/ruling?id=${second}`)).text();
+  assert.match(after, /Overturned on appeal/);
+  assert.match(after, /The Plaintiff v. A Kettle/);
+  assert.match(after, /Was the kettle robbed\?/);
+  assert.match(await (await fetch(`http://localhost:${port}/ruling?id=${first}`)).text(), new RegExp(`id=${second}`));
+  assert.equal((await store.latest(first))!.id, second);
+  ws.close();
 });

@@ -10,6 +10,8 @@ export function pickTwist(avoid?: Twist): Twist {
 }
 
 const ORDER: Phase[] = ["testimony", "cross", "surprise", "heart", "verdict"];
+/** Everyone knows the facts by the time of an appeal, so it is shorter. */
+const APPEAL_ORDER: Phase[] = ["testimony", "cross", "surprise", "verdict"];
 const MAX_HOLDS = 2;
 /** After this long we go straight to the verdict, so a call stays near three minutes. */
 export const WRAP_UP_MS = 200_000;
@@ -20,13 +22,15 @@ export class Trial {
   #holds = 0;
   interruptions = 0;
   care = false;
+  readonly #order: Phase[];
   readonly startedAt: number;
 
   readonly twist: Twist;
   /** Who wins if the arguments are too close to call. */
   readonly tie: "plaintiff" | "defendant";
 
-  constructor(now = Date.now(), twist: Twist = "witness", tie: "plaintiff" | "defendant" = "plaintiff") {
+  constructor(now = Date.now(), twist: Twist = "witness", tie: "plaintiff" | "defendant" = "plaintiff", appeal = false) {
+    this.#order = appeal ? APPEAL_ORDER : ORDER;
     this.twist = twist;
     this.tie = tie;
     this.startedAt = now;
@@ -34,11 +38,11 @@ export class Trial {
 
   phase(now = Date.now()): Phase {
     if (this.#step >= 1 && now - this.startedAt > WRAP_UP_MS) return "verdict";
-    return ORDER[this.#step] ?? "verdict";
+    return this.#order[this.#step] ?? "verdict";
   }
 
   advance(): void {
-    this.#step = Math.min(this.#step + 1, ORDER.length - 1);
+    this.#step = Math.min(this.#step + 1, this.#order.length - 1);
     this.#holds = 0;
   }
 
