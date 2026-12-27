@@ -48,6 +48,7 @@ export type CallOptions = {
   /** Where Twilio can fetch each sound. Without it, the court is silent. */
   soundUrl?: (sound: Sound) => string;
   twist?: Twist;
+  lean?: "plaintiff" | "defendant";
   timing?: Partial<Timing>;
 };
 
@@ -63,6 +64,9 @@ type Timing = {
   stallMs: number;
   answerMs: number;
 };
+
+/** How often the judge starts out on the caller's side. Left alone, the writer nearly always finds against them. */
+const FRIENDLY = 0.5;
 
 const TIMING: Timing = {
   msPerChar: 65,
@@ -114,8 +118,8 @@ export class CourtCall {
   constructor(options: CallOptions) {
     this.#options = options;
     const { memory } = options;
-    // Whoever lost last time gets the benefit of the doubt.
-    const tie = memory ? (memory.winner === "plaintiff" ? "defendant" : "plaintiff") : Math.random() < 0.5 ? "plaintiff" : "defendant";
+    // A caller who lost last time is due some luck.
+    const tie = options.lean ?? (memory ? (memory.winner === "plaintiff" ? "defendant" : "plaintiff") : Math.random() < FRIENDLY ? "plaintiff" : "defendant");
     this.trial = new Trial(Date.now(), options.twist ?? pickTwist(memory?.twist), tie);
     this.#send = options.send;
     this.#timing = { ...TIMING, ...options.timing };
@@ -143,7 +147,7 @@ export class CourtCall {
   #openAppeal(appeal: Appeal): void {
     this.#appeal = appeal;
     this.#docket = "closed";
-    this.trial = new Trial(Date.now(), undefined, appeal.winner === "plaintiff" ? "defendant" : "plaintiff", true);
+    this.trial = new Trial(Date.now(), undefined, this.#options.lean ?? (Math.random() < FRIENDLY ? "plaintiff" : "defendant"), true);
     this.#play("gavel");
     this.#say(appealOpening(appeal));
     this.#listen();

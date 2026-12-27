@@ -26,7 +26,7 @@ export class Trial {
   readonly startedAt: number;
 
   readonly twist: Twist;
-  /** Who wins if the arguments are too close to call. */
+  /** Which way the judge leans. "plaintiff" means the caller, including on an appeal. */
   readonly tie: "plaintiff" | "defendant";
 
   constructor(now = Date.now(), twist: Twist = "witness", tie: "plaintiff" | "defendant" = "plaintiff", appeal = false) {

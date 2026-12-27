@@ -16,7 +16,8 @@ caller <-> Twilio Conversation Relay <-> this server <-> AI model
 - **Interruptions count.** If you talk over the court, it stops, remembers only what you actually heard, and may hold you in contempt.
 - **It knows when to stop joking.** If a caller sounds in distress, the comedy pauses, and the clerk checks on them and points to real help.
 - **No two trials alike.** Midway, something changes: a surprise witness, a witness who switches sides, a countersuit, a settlement offer, or a judge with the same problem at home.
-- **You can win.** The writer keeps score in a private note, and evidence beats jokes.
+- **You can win.** In about half of trials the judge leans your way and only needs an excuse. In the rest, bring evidence.
+- **Anyone can appeal.** A ruling card invites its reader to call, give the case number by voice or keypad, and speak for whichever side lost. The judge can overturn the verdict, and that can be appealed too.
 - **The judge remembers you, if you agree.** Say yes after a verdict, and next time the judge greets you with your last case.
 - **No dead air.** Papers rustle and the clerk whispers while the AI thinks.
 - **A ruling to share.** Each verdict gets a case number and a web page.
@@ -30,6 +31,8 @@ npm install
 cp .env.example .env   # add a free GEMINI_API_KEY, or leave it empty for canned lines
 npm run sim
 ```
+
+`npm run rehearse` plays written cases against the live AI, which is how the comedy is tuned.
 
 Type what the caller says. Start a line with `!` to talk over the court.
 

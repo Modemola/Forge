@@ -130,6 +130,7 @@ for (const name of chosen.length ? chosen : Object.keys(CASES)) {
       if (message.type === "text" && !firstWord) firstWord = last;
     },
     brain: services.brain,
+    ...(process.env.LEAN && { lean: process.env.LEAN as "plaintiff" | "defendant" }),
     ...(process.env.TWIST && { twist: process.env.TWIST as Twist }),
     onVerdict: (turns, appeal) => {
       decided = true;
@@ -137,7 +138,7 @@ for (const name of chosen.length ? chosen : Object.keys(CASES)) {
     },
     timing: { msPerChar: 0, settleMs: 50, silenceMs: 600_000, stallMs: 600_000 },
   });
-  console.log(`(twist: ${call.trial.twist}, a tie goes to the ${call.trial.tie})`);
+  console.log(`(twist: ${call.trial.twist}, the judge leans to the ${call.trial.tie})`);
   call.open(appealed?.appeal);
   for (const line of appealed?.lines ?? CASES[name] ?? []) {
     if (decided || call.ended) break;

@@ -48,7 +48,7 @@ export const SCHEMA = {
     memory: {
       type: "string",
       description:
-        "One dry line of under 20 words for the judge to say if this caller phones again, beginning with 'You again.' and teasing them about the silliest harmless detail of this case. Nothing private, sad or serious, and no question",
+        "One dry line of under 20 words for the judge to say if this caller phones again, beginning with 'You again.' and teasing them about the silliest harmless detail of this case. Nothing private, sad, serious or about their looks, no insults, and no question",
     },
   },
 };

@@ -89,7 +89,7 @@ export function appealBrief(appeal: Appeal): string {
     forThing
       ? `@DEFENDANT is ${appeal.thing}, now counsel's own client: grateful, proud, and unable to stop saying things that hurt its own case.`
       : `@DEFENDANT is ${appeal.thing}, which won last time and has been unbearable about it ever since. It is defending its victory.`,
-    "The judge dislikes being told they were wrong, but is honest enough to be persuaded. When the notes keep score, the caller's side is counsel's side.",
+    "The judge dislikes being told they were wrong, but is honest enough to be persuaded. In your notes and in the final decision, 'the caller' means counsel's side.",
   ].join("\n");
 }
 
@@ -101,5 +101,5 @@ export const APPEAL_DIRECTIONS: Record<Exclude<Phase, "heart">, string> = {
   surprise:
     "The clerk rushes in with new evidence that the first trial never heard: one ordinary object that would have been there. In one or two sentences it changes the picture of what counsel just argued, helping whichever side is behind in your notes. The judge asks counsel what they say to that.",
   verdict:
-    "Deliver the ruling on the appeal now, in 35 to 60 words. The side with the higher score in your notes wins. If counsel wins, the judge says \"I overturn my ruling\" and hates admitting it. If counsel loses, the judge says \"My ruling stands\" and enjoys it. Never say that an appeal is upheld or denied, because callers mix those up. Give one short reason built on counsel's own funniest words. Then a new sentence that replaces the old one: one small, specific, safe and free thing for the side that lost today, never for the side that won. Never anything about leaving doors open, meeting strangers, food, medicine or spending money. The defendant gets one last short line. The judge, and nobody else, ends with: Court is adjourned. Ask no question.",
+    "Deliver the ruling on the appeal now, in 35 to 60 words. Follow the decision given below. If counsel wins, the judge says \"I overturn my ruling\" and hates admitting it. If counsel loses, the judge says \"My ruling stands\" and enjoys it. Never say that an appeal is upheld or denied, because callers mix those up. Give one short reason built on counsel's own funniest words. Then a new sentence that replaces the old one: one small, specific, safe and free thing for the side that lost today, never for the side that won. Never anything about leaving doors open, meeting strangers, food, medicine or spending money. The defendant gets one last short line. The judge, and nobody else, ends with: Court is adjourned. Ask no question.",
 };
