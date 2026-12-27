@@ -14,6 +14,7 @@ test("the court draws what was sued, or puts its name on a box", () => {
   assert.equal(nameOf("I'm suing my stapler because it bites"), "stapler");
   assert.equal(nameOf("Calling the big red bucket."), "big red bucket");
   assert.equal(nameOf("um"), "");
+  assert.equal(nameOf("I'm suing my neighbour's electric gate"), "electric gate", "fits on the box, and is never cut off mid-word");
 });
 
 test("every picture the court asks for exists", () => {

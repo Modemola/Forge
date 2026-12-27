@@ -73,7 +73,10 @@ export function detect(text) {
 /** What to paint on the box when nobody has drawn the thing. */
 export function nameOf(text) {
   const said = /\b(?:sue|suing|against|call|calling|my)\s+(?:my |the |a |an |this |all |our )?([^.,!?;]{2,40})/i.exec(text)?.[1] ?? "";
-  return said.split(/\s+(?:because|for|that|which|who|when|it|is|to|and)\b/i)[0].split(/\s+/).slice(0, 3).join(" ").slice(0, 22);
+  const words = said.split(/\s+(?:because|for|that|which|who|when|it|is|to|and)\b/i)[0].trim().split(/\s+/).slice(0, 3);
+  // The last words say what it is, so a long name loses its first ones.
+  while (words.length > 1 && words.join(" ").length > 17) words.shift();
+  return words.join(" ").slice(0, 17);
 }
 
 export function thing(kind) {
