@@ -223,6 +223,15 @@ export function createStage(root) {
         throwBits(26, () => ({ x, y, vx: (Math.random() - 0.5) * 0.6, vy: -Math.random() * 0.4, weight: 0.0011, size: 4 + Math.random() * 8, life: 500 + Math.random() * 400, colour: pick(["#ffe9c2", "#fff", "#d18a3c"]) }));
       }, still.matches ? 0 : 300);
     },
+    /** The public reacts: laughing heads bob, and a gasp jolts the room. */
+    gallery(what) {
+      if (calm) return;
+      const jolt = what === "gasp" || what === "groan";
+      const up = { laugh: -16, chuckle: -8, gasp: -34, cheer: -46, groan: 22 }[what];
+      animate($(".crowd"), [{ transform: "none" }, { transform: `translateY(${up}px)` }, { transform: "none" }], { duration: jolt ? 620 : 210, iterations: jolt ? 1 : what === "chuckle" ? 4 : 6, easing: "ease-in-out" });
+      if (what === "gasp") shake(9);
+      if (what === "gasp" || what === "laugh" || what === "chuckle") for (const role of ["CLERK", "WITNESS"]) if (role !== speaking) mood(role, what === "gasp" ? "shock" : "smug");
+    },
     /** The caller talks over the court. */
     object() {
       if (calm) return;

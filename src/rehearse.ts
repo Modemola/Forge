@@ -80,6 +80,12 @@ const CASES: Record<string, string[]> = {
   sleep: ["I'm suing sleep, it never comes at night but it comes at three in the afternoon in meetings", "I only have coffee until six", "the meeting was about spreadsheets", "yes I snored", "I want them to swap"],
   wifi: ["my wifi drops whenever I'm winning", "I wasn't losing, I was about to win", "it works fine for emails, that's suspicious isn't it", "my little brother beats me anyway", "I want a rematch"],
   silent: ["um", "I don't know, what do people sue", "my chair I guess", "it squeaks", "make it stop"],
+  clocks: ["Daylight saving time. It stole an hour from me", "I was late for my own dentist appointment", "well I did know, it's on the news every year", "I kept the hour in October, yes", "I want my hour back with interest"],
+  desk: ["I'm suing my standing desk", "I've stood at it twice", "it goes up and down, that's all it does, it's very smug about it", "I keep laundry on it", "can you make it apologise to my back"],
+  starter: ["my sourdough starter, it's holding me hostage", "I can't go on vacation because it needs feeding", "I named it Clint Yeastwood", "no I haven't made any bread", "what does it even want from me"],
+  vacuum: ["my robot vacuum. It ate my charger and then it hid under the couch", "it wasn't hiding it was stuck? it's been under there since Tuesday", "I can hear it, sometimes, at night", "I put a hat on it once", "I want it to come out"],
+  inbox: ["My inbox. Eleven thousand unread emails.", "they're mostly newsletters", "I signed up for a discount, one time, for socks", "I did buy the socks", "I just want to see zero, once"],
+  keke: ["I'm suing keke, that small one with three legs", "the driver carry four of us for back, four", "me I sit for front with driver, half of my body dey outside", "I dey late na, wetin I go do", "make them add one more tyre"],
   boss: ["I want to sue my boss Kevin, he's an idiot", "fine, his emails then, the eleven pm ones", "he puts per my last email", "I answer them, yeah, in bed", "I'd like my evenings back"],
 };
 
@@ -124,12 +130,15 @@ for (const name of chosen.length ? chosen : Object.keys(CASES)) {
   let ruling: Promise<unknown> = Promise.resolve(null);
   let firstWord = 0;
   let last = Date.now();
+  let sounds: string[] = [];
   const call = new CourtCall({
     send: (message) => {
       last = Date.now();
+      if (message.type === "play") sounds.push(message.source);
       if (message.type === "text" && !firstWord) firstWord = last;
     },
     brain: services.brain,
+    soundUrl: (sound) => sound,
     ...(process.env.LEAN && { lean: process.env.LEAN as "plaintiff" | "defendant" }),
     ...(process.env.TWIST && { twist: process.env.TWIST as Twist }),
     onVerdict: (turns, appeal) => {
@@ -143,6 +152,7 @@ for (const name of chosen.length ? chosen : Object.keys(CASES)) {
   for (const line of appealed?.lines ?? CASES[name] ?? []) {
     if (decided || call.ended) break;
     firstWord = 0;
+    sounds = [];
     const asked = Date.now();
     console.log(`\nCALLER: ${line}`);
     call.handle({ type: "prompt", voicePrompt: line, last: true });
@@ -152,7 +162,7 @@ for (const name of chosen.length ? chosen : Object.keys(CASES)) {
     const words = turn.spoken.map((s) => s.text).join(" ").split(/\s+/).length;
     if (turn.note) console.log(`  (note: ${turn.note.trim()})`);
     for (const speech of turn.spoken) console.log(`  ${speech.role}: ${speech.text.trim()}`);
-    console.log(`  (${firstWord - asked} ms to first word, ${done - asked} ms in all, ${words} words)`);
+    console.log(`  (${firstWord - asked} ms to first word, ${done - asked} ms in all, ${words} words, heard: ${sounds.join(", ")})`);
     await wait(Number(process.env.REHEARSE_PAUSE_MS) || 4_000);
   }
   console.log("\nCARD:", await ruling);

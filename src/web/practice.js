@@ -97,9 +97,24 @@ function next() {
   }
   current = item;
   if (item.sound) {
-    if (!calm) stage.gavel();
-    if (!mute) item.sound.play().catch(() => {});
-    return setTimeout(() => current === item && next(), 750);
+    const gallery = /(laugh|chuckle|gasp|cheer|groan)\.wav$/.exec(item.sound)?.[1];
+    if (gallery && calm) return next();
+    if (gallery) stage.gallery(gallery);
+    else if (!calm) stage.gavel();
+    let done = false;
+    const over = () => {
+      if (done) return;
+      done = true;
+      if (current === item) next();
+    };
+    // Without sound, the gallery still gets its moment.
+    if (mute || calm) return setTimeout(over, 750);
+    sound = new Audio(item.sound);
+    // The next voice comes in over the last of the echo.
+    sound.ontimeupdate = (event) => event.target.duration - event.target.currentTime < 0.45 && over();
+    sound.onended = sound.onerror = over;
+    sound.play().catch(over);
+    return setTimeout(over, 3500);
   }
   setStatus(`${CAST[item.role].name} is speaking`);
   if (item.role === "WITNESS" && nextWitness) {
@@ -291,10 +306,10 @@ function receive(message) {
     }
     if (message.last) line = null;
   } else if (message.type === "play" && !message.preemptible) {
-    // The gavel waits its turn, so that it lands after the words before it.
-    queue.push({ sound: new Audio(message.source) });
+    // These wait their turn, so that they land after the words before them.
+    queue.push({ sound: message.source });
     if (!current) next();
-  } else if (message.type === "play" && !mute) {
+  } else if (message.type === "play" && !mute && !calm) {
     sound = new Audio(message.source);
     sound.preemptible = true;
     sound.play().catch(() => {});

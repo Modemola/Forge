@@ -4,12 +4,12 @@ import {
 import type { Brain, Segment, Turn } from "./brain.ts";
 import { VOICES, type Role } from "./cast.ts";
 import {
-  ABANDONED, ASK_TO_REMEMBER, CARE_CHECK, CUT_SHORT_VERDICT, FORGOTTEN, LOST_THREAD, MISTRIAL, NOT_REMEMBERED, NUDGES, OPENING, REMEMBERED, STALLING, TROUBLE,
-  agrees, asksToBeForgotten, direction, soundsSerious, welcomeBack, type Line,
+  ABANDONED, ASK_TO_REMEMBER, CARE_CHECK, CUT_SHORT_VERDICT, FORGOTTEN, GENTLE_STALLING, LOST_THREAD, MISTRIAL, NOT_REMEMBERED, NUDGES, OPENING, REMEMBERED, STALLING, TROUBLE,
+  agrees, asksToBeForgotten, direction, isTender, soundsSerious, welcomeBack, type Line,
 } from "./script.ts";
-import { StageParser } from "./stage-parser.ts";
+import { StageParser, type Reaction } from "./stage-parser.ts";
 import type { Memory } from "./memory.ts";
-import type { Sound } from "./sounds.ts";
+import { SOUND_MS, type Sound } from "./sounds.ts";
 import { pickTwist, Trial, type Phase, type Twist } from "./trial.ts";
 
 /** Messages we send to Conversation Relay. */
@@ -102,7 +102,10 @@ export class CourtCall {
   #asking = false;
   #cared = false;
   #forgotten = false;
-  #stalls = 0;
+  #stalls = Math.floor(Math.random() * STALLING.length);
+  /** What the gallery did last. Laughter every time sounds canned. */
+  #lastReaction: Reaction | null = null;
+  #laughs = 0;
   #appeal: Appeal | undefined;
   /** The clerk is waiting for a case number, or looking one up. */
   #docket: "closed" | "asked" | "searching" = "closed";
@@ -111,6 +114,8 @@ export class CourtCall {
   #playUntil = 0;
   #speaking = false;
   #heardStart = false;
+  /** The longest sound in this stretch. A gap that short is the gallery, not the end. */
+  #longestSound = 0;
   #lastStop = 0;
   #waiting: NodeJS.Timeout | null = null;
   #limit: NodeJS.Timeout;
@@ -139,7 +144,7 @@ export class CourtCall {
 
   open(appeal?: Appeal): void {
     if (appeal) return this.#openAppeal(appeal);
-    this.#play("gavel");
+    this.#play("order");
     this.#say(this.#options.memory ? welcomeBack(this.#options.memory) : OPENING);
     this.#listen();
   }
@@ -268,7 +273,7 @@ export class CourtCall {
     if (this.#atTheDocket(said)) return;
 
     const phase = this.trial.phase();
-    const turn: Turn = { caller: said, cue: direction(this.trial, phase, this.#cutOff, this.#forgotten ? undefined : this.#options.memory, this.#appeal), spoken: [] };
+    const turn: Turn = { caller: said, cue: direction(this.trial, phase, this.#cutOff, this.#forgotten ? undefined : this.#options.memory, this.#appeal, said), spoken: [] };
     this.#cutOff = null;
     this.turns.push(turn);
 
@@ -324,6 +329,10 @@ export class CourtCall {
     let role: Role = this.trial.care ? "CLERK" : "JUDGE";
     let stay = this.trial.care;
     let started = false;
+    let reaction: Reaction | null = null;
+    let reacted = false;
+    const before = this.#lastReaction;
+    this.#lastReaction = null;
     let timedOut = false;
 
     const firstWord = setTimeout(() => {
@@ -334,8 +343,12 @@ export class CourtCall {
     const cover = this.trial.care
       ? []
       : [
-          setTimeout(() => this.#play("papers"), this.#timing.rustleMs),
-          setTimeout(() => this.#say([STALLING[this.#stalls++ % STALLING.length]!]), this.#timing.stallMs),
+          setTimeout(() => this.#play(this.#waitingSound(phase)), this.#timing.rustleMs),
+          setTimeout(() => {
+            this.#say([phase === "heart" || isTender(turn.caller) ? GENTLE_STALLING : STALLING[this.#stalls++ % STALLING.length]!]);
+            // Something to listen to if the wait goes on.
+            this.#play("papers");
+          }, this.#timing.stallMs),
         ];
     const spoken = () => {
       clearTimeout(firstWord);
@@ -354,6 +367,10 @@ export class CourtCall {
           turn.note = (turn.note ?? "") + event.text;
         } else if (event.kind === "speaker") {
           role = event.role;
+        } else if (event.kind === "reaction") {
+          // One each time, or the gallery wears out its welcome. Held until somebody
+          // speaks again, so that the caller never has to talk over it.
+          if (started && !reacted && event.name !== before && this.#fits(event.name, phase, turn.caller)) reaction = event.name;
         } else if (started || event.text.trim()) {
           if (!started) {
             started = true;
@@ -365,11 +382,17 @@ export class CourtCall {
             }
             this.#interruptible = !this.#closing;
           }
+          if (reaction && event.text.trim()) {
+            if (phase === "verdict") reaction = outcome(turn.spoken) ?? reaction;
+            this.#play(reaction === "LAUGH" && this.#laughs++ % 2 === 0 ? "chuckle" : REACTION_SOUNDS[reaction]);
+            this.#lastReaction = reaction;
+            reaction = null;
+            reacted = true;
+          }
           this.#speak(role, event.text, turn.spoken);
         }
       }
     };
-
     try {
       const scene = { turns: this.turns, phase, care: this.trial.care };
       for await (const chunk of this.#options.brain.perform(scene, generation.signal)) {
@@ -459,13 +482,31 @@ export class CourtCall {
     }
   }
 
-  /** Papers stop as soon as somebody speaks. The gavel is always heard. */
+  /** What the room does while the writer thinks. It says what is about to happen. */
+  #waitingSound(phase: Phase): Sound {
+    if (phase === "surprise") return this.trial.twist === "witness" || this.trial.twist === "turncoat" ? "door" : "murmur";
+    return phase === "testimony" || phase === "verdict" ? "murmur" : "papers";
+  }
+
+  /** Nobody laughs when a caller has opened up, or while the comedy is paused. */
+  #fits(name: Reaction, phase: Phase, said: string): boolean {
+    if (this.trial.care || this.#cared || phase === "heart" || isTender(said)) return false;
+    return (phase === "verdict") === (name === "CHEER" || name === "GROAN");
+  }
+
+  /** Waiting sounds stop as soon as somebody speaks. The rest are heard to the end. */
   #play(sound: Sound): void {
     const source = this.#options.soundUrl?.(sound);
     if (!source) return;
     this.#finishReply();
-    const papers = sound === "papers";
-    this.#send({ type: "play", source, loop: 1, preemptible: papers, interruptible: papers });
+    const waiting = sound === "papers" || sound === "murmur" || sound === "door";
+    const gallery = sound === "chuckle" || Object.values(REACTION_SOUNDS).includes(sound);
+    if (!waiting) {
+      this.#newStretch();
+      this.#playUntil += SOUND_MS[sound];
+      this.#longestSound = Math.max(this.#longestSound, SOUND_MS[sound]);
+    }
+    this.#send({ type: "play", source, loop: 1, preemptible: waiting, interruptible: waiting || (gallery && this.#interruptible) });
   }
 
   #finishReply(): void {
@@ -475,13 +516,18 @@ export class CourtCall {
   }
 
   #emit(token: string, last: boolean): void {
-    const now = Date.now();
-    if (this.#playUntil < now) {
-      this.#playUntil = now;
-      this.#heardStart = false;
-    }
+    this.#newStretch();
     this.#playUntil += token.length * this.#timing.msPerChar;
     this.#send({ type: "text", token, last, interruptible: this.#interruptible });
+  }
+
+  /** If everything so far has been heard, the clock starts again from now. */
+  #newStretch(): void {
+    const now = Date.now();
+    if (this.#playUntil >= now) return;
+    this.#playUntil = now;
+    this.#heardStart = false;
+    this.#longestSound = 0;
   }
 
   // Listening
@@ -500,7 +546,7 @@ export class CourtCall {
     this.#stopWaiting();
     const check = () => {
       const now = Date.now();
-      const heardTheEnd = this.#heardStart && !this.#speaking && now - this.#lastStop > this.#timing.settleMs;
+      const heardTheEnd = this.#heardStart && !this.#speaking && now - this.#lastStop > this.#timing.settleMs + this.#longestSound;
       const overdue = now > this.#playUntil + (this.#speaking ? 15_000 : this.#timing.settleMs);
       if (heardTheEnd || overdue) then();
       else this.#waiting = setTimeout(check, Math.min(200, this.#timing.settleMs));
@@ -535,6 +581,15 @@ export class CourtCall {
     this.#waiting = null;
   }
 }
+
+/** The gallery is on the caller's side, whatever the writer thinks. */
+function outcome(spoken: Segment[]): Reaction | null {
+  const said = spoken.map((s) => s.text).join(" ");
+  if (/\boverturn\b|\bfind for (the )?(plaintiff|you)\b/i.test(said)) return "CHEER";
+  return /\bruling stands\b|\bfind (for|against)\b/i.test(said) ? "GROAN" : null;
+}
+
+const REACTION_SOUNDS: Record<Reaction, Sound> = { LAUGH: "laugh", GASP: "gasp", CHEER: "cheer", GROAN: "groan" };
 
 const CARE_WAITING: Line[] = [{ role: "CLERK", text: "I'm still here. Take your time." }];
 

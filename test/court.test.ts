@@ -4,7 +4,7 @@ import { appealOpening, caseNumber, type Appeal } from "../src/appeal.ts";
 import { ScriptedBrain, toMessages } from "../src/brain.ts";
 import { trimToHeard } from "../src/call.ts";
 import { parseRuling } from "../src/ruling.ts";
-import { agrees, soundsSerious } from "../src/script.ts";
+import { agrees, isTender, soundsSerious, STALLING } from "../src/script.ts";
 import { StageParser } from "../src/stage-parser.ts";
 import { Trial, WRAP_UP_MS } from "../src/trial.ts";
 import { FakeBrain, heard, start, until, wait } from "./helpers.ts";
@@ -250,7 +250,7 @@ test("the judge covers for a line that breaks off", async () => {
   call.dispose();
 });
 
-test("the pause is covered by papers, then a whisper, and never in care mode", async () => {
+test("the pause is covered by the room, then a whisper, and never in care mode", async () => {
   const slow = async function* () {
     await wait(60);
     yield "@JUDGE Well?";
@@ -259,8 +259,8 @@ test("the pause is covered by papers, then a whisper, and never in care mode", a
   const { call, sent, say } = start(new FakeBrain(slow), options);
   say("I'm suing my knee");
   await until(() => heard(sent).at(-1) === "JUDGE: Well?");
-  const papers = sent.findIndex((m) => m.type === "play" && m.source === "papers");
-  const whisper = sent.findIndex((m) => m.type === "text" && m.token.includes("whispering"));
+  const papers = sent.findIndex((m) => m.type === "play" && m.source === "murmur");
+  const whisper = sent.findIndex((m) => m.type === "text" && STALLING.some((line) => line.text === m.token));
   assert.ok(papers > 0 && whisper > papers);
   assert.equal(call.turns[0]!.spoken.length, 1, "the whisper is not part of the record");
   call.dispose();
@@ -269,8 +269,74 @@ test("the pause is covered by papers, then a whisper, and never in care mode", a
   serious.say("I want to die");
   serious.say("I mean it");
   await until(() => heard(serious.sent).at(-1) === "CLERK: Well?" || heard(serious.sent).at(-1) === "JUDGE: Well?");
-  assert.ok(!serious.sent.some((m) => m.type === "play" && m.source === "papers"));
+  assert.deepEqual(serious.sent.flatMap((m) => (m.type === "play" ? [m.source] : [])), ["order"]);
   serious.call.dispose();
+});
+
+test("the gallery reacts once, between two speeches, and only when it fits", async () => {
+  const brain = new FakeBrain(
+    "@LAUGH @JUDGE Go on. @LAUGH\n@DEFENDANT Never. @GASP @JUDGE Well?",
+    "@NOTE a @LAUGH b\n@JUDGE Yes. @CHEER @JUDGE And?",
+    "@JUDGE What? @GASP",
+    "@DEFENDANT You have not slept. @LAUGH @JUDGE Why?",
+    "@JUDGE I find for the plaintiff. @GROAN @JUDGE Court is adjourned.",
+  );
+  const { call, sent, say } = start(brain, { soundUrl: (sound) => sound, timing: { rustleMs: 5_000 } });
+  const heardAfter = async (words: string, turn: number) => {
+    const before = sent.length;
+    say(words);
+    await until(() => brain.scenes.length === turn && !call.busy);
+    return sent.slice(before).flatMap((m) => (m.type === "play" ? [m.source] : []));
+  };
+  assert.deepEqual(await heardAfter("My knee", 1), ["chuckle"]);
+  const laugh = sent.findIndex((m) => m.type === "play" && m.source === "chuckle");
+  assert.equal(heard(sent.slice(0, laugh)).at(-1), "JUDGE: Go on.", "the joke comes first");
+  assert.deepEqual(await heardAfter("It clicks", 2), [], "nobody cheers before the verdict");
+  assert.deepEqual(await heardAfter("Daily", 3), [], "nobody has to talk over the gallery");
+  assert.deepEqual(await heardAfter("I can't sleep", 4), [], "nobody laughs at something real");
+  assert.deepEqual(await heardAfter("Quiet, please", 5), ["cheer", "gavel"]);
+  assert.ok(!JSON.stringify(heard(sent)).includes("LAUGH"));
+  call.dispose();
+});
+
+test("cues in brackets are heard, not read out, however they arrive", () => {
+  const script = "@JUDGE Go on. [LAUGH]\n@DEFENDANT [sighs] No. [GASP] Me?\nGROAN\n@JUDGE Well?";
+  for (const size of [1, 2, 3, 5, 7, 100]) {
+    const parser = new StageParser();
+    const events = [];
+    for (let i = 0; i < script.length; i += size) events.push(...parser.push(script.slice(i, i + size)));
+    events.push(...parser.flush());
+    assert.deepEqual(events.flatMap((e) => (e.kind === "reaction" ? [e.name] : [])), ["LAUGH", "GASP", "GROAN"], `size ${size}`);
+    assert.equal(events.map((e) => (e.kind === "text" ? e.text : "")).join("").replace(/\s+/g, " ").trim(), "Go on. [sighs] No. Me? Well?");
+  }
+});
+
+test("a caller's age, looks and tiredness are off limits", async () => {
+  for (const text of ["I just turned forty", "I'm tired", "it says my weight wrong", "it makes me look old"]) assert.equal(isTender(text), true, text);
+  for (const text of ["my old printer jams", "forty emails a day", "I have two of them", "the tyre is bald", "I bought an old car", "I waited forty minutes"]) assert.equal(isTender(text), false, text);
+  const brain = new FakeBrain("@JUDGE Forty is a fine age. @LAUGH @DEFENDANT I apologize.");
+  const { call, sent, say } = start(brain, { soundUrl: (sound) => sound });
+  say("I just turned forty");
+  await until(() => heard(sent).at(-1) === "DEFENDANT: I apologize.");
+  assert.match(brain.scenes[0]!.turns[0]!.cue, /Nobody jokes about that/);
+  assert.ok(!sent.some((m) => m.type === "play" && m.source === "chuckle"));
+  call.dispose();
+});
+
+test("a gap while the gallery laughs is not the end of the call", async () => {
+  const { call, sent, say } = start(new FakeBrain("@JUDGE a?", "@JUDGE b?", "@JUDGE c?", "@JUDGE d?", "@JUDGE You win. @CHEER @JUDGE Court is adjourned."), {
+    soundUrl: (sound) => sound,
+    timing: { msPerChar: 65 },
+  });
+  for (let turn = 1; turn <= 5; turn++) {
+    say("go on");
+    await until(() => call.turns.length === turn && !call.busy);
+  }
+  call.handle({ type: "info", name: "agentSpeaking", value: "on" });
+  call.handle({ type: "info", name: "agentSpeaking", value: "off" });
+  await wait(300);
+  assert.ok(!sent.some((m) => m.type === "end"), "the cheer is still going");
+  call.dispose();
 });
 
 test("a call that turned serious is never remembered", async () => {

@@ -3,9 +3,14 @@ import { isRole, type Role } from "./cast.ts";
 export const DIRECTIVES = ["HOLD", "CARE", "RESUME"] as const;
 export type Directive = (typeof DIRECTIVES)[number];
 
+/** Where the writer wants the gallery to react. */
+export const REACTIONS = ["LAUGH", "GASP", "CHEER", "GROAN"] as const;
+export type Reaction = (typeof REACTIONS)[number];
+
 export type StageEvent =
   | { kind: "speaker"; role: Role }
   | { kind: "directive"; name: Directive }
+  | { kind: "reaction"; name: Reaction }
   | { kind: "text"; text: string }
   /** The writer's private note. Remembered, but never spoken. */
   | { kind: "note"; text: string };
@@ -18,11 +23,15 @@ export type StageEvent =
 export class StageParser {
   #buffer = "";
   #note = false;
+  /** A stage cue in brackets that has not finished arriving. */
+  #cue = "";
   /** The start of a line, kept until its first word is complete. */
   #line = "\n";
 
   push(chunk: string): StageEvent[] {
-    const text = this.#line + chunk;
+    const whole = (this.#cue + chunk).replace(BRACKETED, "@$1 ");
+    this.#cue = /\[[A-Z]{0,5}$/.exec(whole)?.[0] ?? "";
+    const text = this.#line + whole.slice(0, whole.length - this.#cue.length);
     const start = /\n\s*[A-Za-z]*$/.exec(text)?.index ?? text.length;
     this.#line = text.slice(start);
     this.#buffer += addMissingMarkers(text.slice(0, start));
@@ -30,8 +39,8 @@ export class StageParser {
   }
 
   flush(): StageEvent[] {
-    this.#buffer += addMissingMarkers(this.#line);
-    this.#line = "";
+    this.#buffer += addMissingMarkers(this.#line + this.#cue);
+    this.#line = this.#cue = "";
     return this.#drain(true);
   }
 
@@ -49,6 +58,11 @@ export class StageParser {
       const name = word.toUpperCase();
       if (word.length + 1 === this.#buffer.length && !final) break;
 
+      if ((REACTIONS as readonly string[]).includes(name)) {
+        if (!this.#note) events.push({ kind: "reaction", name: name as Reaction });
+        this.#buffer = this.#buffer.slice(word.length + 1).replace(/^[:.!]+/, "");
+        continue;
+      }
       const known = isRole(name) || (DIRECTIVES as readonly string[]).includes(name);
       if (known || name === "NOTE") this.#note = !known;
       if (this.#note) {
@@ -75,9 +89,12 @@ export class StageParser {
   }
 }
 
+/** Writers sometimes put the cue in brackets, where it would be read out. */
+const BRACKETED = /\[(LAUGH|GASP|CHEER|GROAN)\]/g;
+
 /** Models sometimes forget the "@" on a line such as "DEFENDANT He hit me." */
 function addMissingMarkers(text: string): string {
   return text.replace(/(\n\s*)([A-Z]{4}[A-Za-z]*)/g, (whole, space: string, word: string) =>
-    isRole(word.toUpperCase()) || word === "NOTE" ? `${space}@${word}` : whole,
+    isRole(word.toUpperCase()) || word === "NOTE" || (REACTIONS as readonly string[]).includes(word) ? `${space}@${word}` : whole,
   );
 }
