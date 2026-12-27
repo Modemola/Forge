@@ -134,3 +134,12 @@ document.getElementById("share").onclick = async (event) => {
 export function missingPage(): string {
   return page("No such case", '<h1>No such case</h1><p>Check the case number and <a href="/">try again</a>.</p>');
 }
+
+/** The case may well exist, so this must not say otherwise. */
+export function closedPage(): string {
+  return page(
+    "Records room closed",
+    "<h1>The records room is locked</h1><p>The clerk has gone to find the key. This page will try again in a few seconds.</p>",
+    '<meta http-equiv="refresh" content="8">',
+  );
+}

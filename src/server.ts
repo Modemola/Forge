@@ -8,9 +8,10 @@ import { spokenDigits, toAppeal, type Appeal } from "./appeal.ts";
 import type { Brain, Turn } from "./brain.ts";
 import { CourtCall, type Inbound, type Outbound } from "./call.ts";
 import { VOICES, type Role } from "./cast.ts";
-import { escape, homePage, missingPage, practicePage, rulingPage } from "./pages.ts";
+import { escape, closedPage, homePage, missingPage, practicePage, rulingPage } from "./pages.ts";
 import { RulingStore, SEALED, type Ruling } from "./ruling.ts";
 import { MemoryStore } from "./memory.ts";
+import { chooseDatabase, RedisVault } from "./vault.ts";
 import { SOUNDS, type Sound } from "./sounds.ts";
 import { BUSY, type Line } from "./script.ts";
 import { chooseServices } from "./services.ts";
@@ -114,7 +115,12 @@ export function createCourt(config: ServerConfig) {
       return;
     }
     if (url.pathname === "/ruling") {
-      const stored = await store.get((url.searchParams.get("id") ?? "").replace(/\D/g, ""));
+      const wanted = (url.searchParams.get("id") ?? "").replace(/\D/g, "");
+      const stored = await store.get(wanted).catch((error) => {
+        console.error("Could not look up a ruling:", error instanceof Error ? error.message : error);
+        return "closed" as const;
+      });
+      if (stored === "closed") return reply(res, 503, "text/html", closedPage());
       return stored
         ? reply(res, 200, "text/html", rulingPage(stored, config.phone, practicePerDay > 0))
         : reply(res, 404, "text/html", missingPage());
@@ -231,15 +237,14 @@ export function createCourt(config: ServerConfig) {
   }
 
   async function begin(sessionId: string, from: string, send: (message: Outbound) => void, onDecided?: (id: string) => void, appealId = ""): Promise<CourtCall> {
-    const id = await store.reserve();
     const key = memories?.key(from) ?? null;
-    const memory = key ? await memories!.get(key) : null;
+    const [id, memory] = await Promise.all([store.reserve(), key ? memories!.get(key) : null]);
     let ruling: Promise<Ruling> | null = null;
     const findCase = async (wanted: string) => {
       const stored = await store.latest(wanted);
       return stored && toAppeal(stored);
     };
-    const appealing = appealId ? await findCase(appealId) : null;
+    const appealing = appealId ? await findCase(appealId).catch(() => null) : null;
     const call = new CourtCall({
       send,
       findCase,
@@ -267,13 +272,15 @@ export function createCourt(config: ServerConfig) {
             })
             .catch((error) => console.error("Could not remember the caller:", error));
         },
-        onForget: () => void memories!.forget(key),
+        onForget: () => {
+          memories!.forget(key).catch((error) => console.error("Could not forget the caller:", error));
+        },
       }),
     });
     const dispose = call.dispose.bind(call);
     call.dispose = () => {
       dispose();
-      if (!ruling) void store.discard(id);
+      if (!ruling) store.discard(id).catch((error) => console.error("Could not discard a case:", error));
     };
     live.set(sessionId, call);
     call.open(appealing ?? undefined);
@@ -335,10 +342,28 @@ function main(): void {
   }
   if (!phoneLine) console.warn("TWILIO_AUTH_TOKEN is not set, so the phone line is closed. Browser practice only.");
   console.log(`The court is using ${services.name}`);
-  const store = new RulingStore();
+  const database = chooseDatabase();
+  const vaults = database && { rulings: new RedisVault(database, "ruling:"), memories: new RedisVault(database, "caller:") };
+  if (vaults) {
+    vaults.rulings.get("check").then(
+      () => console.log("Rulings are kept in the database"),
+      (error) => console.error("The database is not answering. Check its address and token:", error.message),
+    );
+    // Hosts ask politely before they stop a server, which leaves time to hand over anything unsent.
+    process.once("SIGTERM", async () => {
+      const deadline = Date.now() + 20_000;
+      while (!(await Promise.all([vaults.rulings.flush(), vaults.memories.flush()])).every(Boolean) && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 1_000));
+      }
+      process.exit(0);
+    });
+  } else if (production) {
+    console.warn("UPSTASH_REDIS_REST_URL is not set, so rulings may be lost whenever this server restarts.");
+  }
+  const store = new RulingStore(vaults?.rulings);
   // Development has no secret to protect phone numbers with, so it remembers nobody.
-  const memories = authToken ? new MemoryStore(authToken) : null;
-  const purge = () => void Promise.all([store.purge(), memories?.purge()]);
+  const memories = authToken ? new MemoryStore(authToken, vaults?.memories) : null;
+  const purge = () => void Promise.all([store.purge(), memories?.purge()]).catch((error) => console.error("Could not clear old cases:", error));
   purge();
   setInterval(purge, 24 * 60 * 60 * 1000).unref();
   createCourt({

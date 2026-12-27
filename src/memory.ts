@@ -1,8 +1,7 @@
 import { createHmac } from "node:crypto";
-import { mkdir, readFile, readdir, rename, stat, unlink, writeFile } from "node:fs/promises";
-import { join } from "node:path";
 import type { Ruling } from "./ruling.ts";
 import { TWISTS, type Twist } from "./trial.ts";
+import { FileVault, type Vault } from "./vault.ts";
 
 /** What the court keeps about a caller who agreed to be remembered. */
 export type Memory = {
@@ -14,19 +13,17 @@ export type Memory = {
   visits: number;
 };
 
-const KEEP_MS = 60 * 24 * 60 * 60 * 1000;
-
 /**
- * One small file per caller who said yes. The file name is a keyed hash of the
+ * One small entry per caller who said yes. Its name is a keyed hash of the
  * phone number, so the number itself is never written down.
  */
 export class MemoryStore {
-  #dir: string;
+  #vault: Vault;
   #secret: string;
 
-  constructor(secret: string, dir = process.env.MEMORY_DIR || "data/memories") {
+  constructor(secret: string, vault: Vault = new FileVault(process.env.MEMORY_DIR || "data/memories")) {
     this.#secret = secret;
-    this.#dir = dir;
+    this.#vault = vault;
   }
 
   /** Null for withheld numbers, which could be anybody. */
@@ -35,36 +32,25 @@ export class MemoryStore {
     return createHmac("sha256", this.#secret).update(`caller:${phone}`).digest("hex");
   }
 
-  async get(key: string, now = Date.now()): Promise<Memory | null> {
+  /** A caller the court cannot look up is treated as new. */
+  async get(key: string): Promise<Memory | null> {
     try {
-      const path = this.#path(key);
-      if (now - (await stat(path)).mtimeMs > KEEP_MS) return null;
-      const memory = JSON.parse(await readFile(path, "utf8")) as Memory;
-      return memory.greeting && TWISTS.includes(memory.twist) ? memory : null;
+      const memory = JSON.parse((await this.#vault.get(key)) ?? "null") as Memory | null;
+      return memory?.greeting && TWISTS.includes(memory.twist) ? memory : null;
     } catch {
       return null;
     }
   }
 
   async save(key: string, memory: Memory): Promise<void> {
-    await mkdir(this.#dir, { recursive: true });
-    await writeFile(`${this.#path(key)}.tmp`, JSON.stringify(memory));
-    await rename(`${this.#path(key)}.tmp`, this.#path(key));
+    await this.#vault.set(key, JSON.stringify(memory));
   }
 
   async forget(key: string): Promise<void> {
-    await unlink(this.#path(key)).catch(() => {});
+    await this.#vault.delete(key);
   }
 
   async purge(now = Date.now()): Promise<void> {
-    for (const file of await readdir(this.#dir).catch(() => [])) {
-      const path = join(this.#dir, file);
-      const info = await stat(path).catch(() => null);
-      if (info && now - info.mtimeMs > KEEP_MS) await unlink(path).catch(() => {});
-    }
-  }
-
-  #path(key: string): string {
-    return join(this.#dir, `${key}.json`);
+    await this.#vault.purge(now);
   }
 }

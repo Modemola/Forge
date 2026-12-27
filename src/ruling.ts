@@ -1,9 +1,8 @@
 import { randomInt } from "node:crypto";
-import { mkdir, readFile, readdir, rename, stat, unlink, writeFile } from "node:fs/promises";
-import { join } from "node:path";
 import Anthropic from "@anthropic-ai/sdk";
 import { client as clientOf, type Appeal } from "./appeal.ts";
 import { MODEL, type Turn } from "./brain.ts";
+import { FileVault, type Vault } from "./vault.ts";
 
 export type Ruling = {
   title: string;
@@ -28,7 +27,8 @@ export type StoredRuling = { id: string; status: "pending" | "ready"; date: stri
   appealedBy?: string;
 };
 
-const KEEP_MS = 60 * 24 * 60 * 60 * 1000;
+/** Far longer than a call. A card still unwritten after this belongs to a call that crashed. */
+const PENDING_MS = 60 * 60 * 1000;
 
 const FIELDS = ["title", "charge", "winner", "reason", "sentence", "quote", "quoteBy", "thing", "memory"] as const;
 
@@ -107,12 +107,12 @@ export const SEALED: Ruling = {
   memory: "You again.",
 };
 
-/** Stores ruling cards only. Transcripts and phone numbers are never written to disk. */
+/** Stores ruling cards only. Transcripts and phone numbers are never stored. */
 export class RulingStore {
-  #dir: string;
+  #vault: Vault;
 
-  constructor(dir = process.env.DATA_DIR || "data/rulings") {
-    this.#dir = dir;
+  constructor(vault: Vault = new FileVault(process.env.DATA_DIR || "data/rulings")) {
+    this.#vault = vault;
   }
 
   static validId(id: string): boolean {
@@ -120,16 +120,10 @@ export class RulingStore {
   }
 
   async reserve(): Promise<string> {
-    await mkdir(this.#dir, { recursive: true });
     for (;;) {
       const id = String(randomInt(100_000, 1_000_000));
-      try {
-        const pending: StoredRuling = { id, status: "pending", date: new Date().toISOString() };
-        await writeFile(this.#path(id), JSON.stringify(pending), { flag: "wx" });
-        return id;
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-      }
+      const pending: StoredRuling = { id, status: "pending", date: new Date().toISOString() };
+      if (await this.#vault.set(id, JSON.stringify(pending), true)) return id;
     }
   }
 
@@ -156,32 +150,26 @@ export class RulingStore {
   }
 
   async #write(stored: StoredRuling): Promise<void> {
-    await writeFile(`${this.#path(stored.id)}.tmp`, JSON.stringify(stored));
-    await rename(`${this.#path(stored.id)}.tmp`, this.#path(stored.id));
+    await this.#vault.set(stored.id, JSON.stringify(stored));
   }
 
   async discard(id: string): Promise<void> {
-    await unlink(this.#path(id)).catch(() => {});
+    await this.#vault.delete(id);
   }
 
-  async get(id: string): Promise<StoredRuling | null> {
+  async get(id: string, now = Date.now()): Promise<StoredRuling | null> {
     if (!RulingStore.validId(id)) return null;
+    const text = await this.#vault.get(id);
+    if (!text) return null;
     try {
-      return JSON.parse(await readFile(this.#path(id), "utf8")) as StoredRuling;
+      const stored = JSON.parse(text) as StoredRuling;
+      return stored.status === "pending" && now - Date.parse(stored.date) > PENDING_MS ? null : stored;
     } catch {
       return null;
     }
   }
 
   async purge(now = Date.now()): Promise<void> {
-    for (const file of await readdir(this.#dir).catch(() => [])) {
-      const path = join(this.#dir, file);
-      const info = await stat(path).catch(() => null);
-      if (info && now - info.mtimeMs > KEEP_MS) await unlink(path).catch(() => {});
-    }
-  }
-
-  #path(id: string): string {
-    return join(this.#dir, `${id}.json`);
+    await this.#vault.purge(now);
   }
 }

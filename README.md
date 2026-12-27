@@ -40,7 +40,7 @@ Type what the caller says. Start a line with `!` to talk over the court.
 
 `npm start`, then open `http://localhost:8080/practice`. It uses the browser's own voices and speech recognition, so it needs no Twilio account. Chrome works best.
 
-To put it online for free, create a Blueprint on [Render](https://render.com) from this repository and enter a `GEMINI_API_KEY`. The phone line stays closed until `TWILIO_AUTH_TOKEN` is set.
+To put it online for free, create a Blueprint on [Render](https://render.com) from this repository and enter a `GEMINI_API_KEY`. Free hosts wipe their disks on every restart, so to keep rulings, also enter the REST address and token of a free [Upstash](https://upstash.com) Redis database. If that database is down, trials carry on and the rulings are sent once it returns. The phone line stays closed until `TWILIO_AUTH_TOKEN` is set.
 
 ## Take real calls
 

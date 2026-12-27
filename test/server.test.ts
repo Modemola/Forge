@@ -11,6 +11,7 @@ import type { Outbound } from "../src/call.ts";
 import { MemoryStore } from "../src/memory.ts";
 import { RulingStore, SEALED } from "../src/ruling.ts";
 import { createCourt } from "../src/server.ts";
+import { FileVault } from "../src/vault.ts";
 import { until, wait } from "./helpers.ts";
 
 const TOKEN = "test-token";
@@ -22,10 +23,10 @@ let court: ReturnType<typeof createCourt>;
 
 before(async () => {
   dir = await mkdtemp(join(tmpdir(), "court-"));
-  memories = new MemoryStore("secret", join(dir, "memories"));
+  memories = new MemoryStore("secret", new FileVault(join(dir, "memories")));
   court = createCourt({
     publicHost: HOST, phone: "+1 555 010 0199", authToken: TOKEN, maxCalls: 2, maxPerNumber: 2, practicePerDay: 5,
-    brain: new ScriptedBrain(), store: new RulingStore(join(dir, "rulings")), memories,
+    brain: new ScriptedBrain(), store: new RulingStore(new FileVault(join(dir, "rulings"))), memories,
     judgeRuling: async () => ({ ...SEALED, title: "<b>Clock</b>", memory: "You again. The clock sends its regards." }),
   });
   await new Promise<void>((resolve) => court.http.listen(0, resolve));
@@ -196,7 +197,7 @@ test("a trial can be played in the browser, but not from another website", async
 test("without a way to check Twilio's signature, the phone line stays closed", async () => {
   const closed = createCourt({
     publicHost: HOST, phone: "", authToken: null, phoneLine: false, maxCalls: 2, maxPerNumber: 2, memories: null,
-    brain: new ScriptedBrain(), store: new RulingStore(join(dir, "closed")), judgeRuling: async () => SEALED,
+    brain: new ScriptedBrain(), store: new RulingStore(new FileVault(join(dir, "closed"))), judgeRuling: async () => SEALED,
   });
   await new Promise<void>((resolve) => closed.http.listen(0, resolve));
   const at = `http://localhost:${(closed.http.address() as AddressInfo).port}`;
@@ -207,7 +208,7 @@ test("without a way to check Twilio's signature, the phone line stays closed", a
 });
 
 test("an appeal overturns a ruling, links the two, and the next appeal goes to the newest", async () => {
-  const store = new RulingStore(join(dir, "rulings"));
+  const store = new RulingStore(new FileVault(join(dir, "rulings")));
   const first = await store.reserve();
   await store.save(first, { ...SEALED, title: "The Plaintiff v. A Kettle", thing: "the kettle", winner: "defendant" });
   const page = await (await fetch(`http://localhost:${port}/ruling?id=${first}`)).text();
@@ -234,7 +235,7 @@ test("an appeal overturns a ruling, links the two, and the next appeal goes to t
 });
 
 test("a ruling card can say its best line, without stage directions or stray markup", async () => {
-  const store = new RulingStore(join(dir, "rulings"));
+  const store = new RulingStore(new FileVault(join(dir, "rulings")));
   const id = await store.reserve();
   await store.save(id, { ...SEALED, quote: '[sighs] I am "fine" <b>', quoteBy: "The kettle" });
   const page = await (await fetch(`http://localhost:${port}/ruling?id=${id}`)).text();

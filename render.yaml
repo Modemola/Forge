@@ -9,3 +9,8 @@ services:
     envVars:
       - key: GEMINI_API_KEY
         sync: false
+      # From a free Upstash Redis database. Without them, rulings vanish when the server restarts.
+      - key: UPSTASH_REDIS_REST_URL
+        sync: false
+      - key: UPSTASH_REDIS_REST_TOKEN
+        sync: false
