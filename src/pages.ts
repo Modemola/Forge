@@ -48,7 +48,7 @@ export function practicePage(suing = "", appeal = false): string {
 </div></section>
 <section id="record" role="dialog" aria-modal="true" aria-label="Everything said so far" hidden><button id="close" class="plain" type="button">Close</button><div id="log"></div></section>
 <footer>Every voice is AI. Your browser turns your speech into text, and some browsers send the audio to their maker to do it. An outside AI service then reads that text, so please keep private details out of it. This is comedy, not legal advice.</footer>`,
-    { kind: "court", script: "practice.js", colour: "#2a1233", head: `<link rel="modulepreload" href="${asset("stage.js")}">` },
+    { kind: "court", script: "practice.js", colour: "#2a1233", head: `<link rel="modulepreload" href="${asset("stage.js")}"><link rel="modulepreload" href="${asset("voices.js")}">` },
   );
 }
 
@@ -119,7 +119,7 @@ ${practice ? `<p><a class="button" href="/practice?appeal=${escape(stored.id)}">
 <h2>Sentence</h2><p>${escape(ruling.sentence)}</p>
 <div class="actions"><button id="share" class="blue" type="button" data-text="${escape(`${ruling.title}. ${ruling.sentence} Do you agree?`)}">Send this to someone</button></div></div>
 <section class="appeal">${appeal}</section></main>
-${quoteVoice() ? `<script src="${asset("quote.js")}"></script>` : ""}
+${quoteVoice() ? `<script type="module" src="${asset("quote.js")}"></script>` : ""}
 <footer><a class="button plain" href="/">Sue something else</a><br>A comedy court with AI voices, not legal advice.</footer>`,
     { kind: "ruling", script: "ruling.js", head: `<meta name="robots" content="noindex">${preview(site, ruling.title, ruling.sentence)}` },
   );

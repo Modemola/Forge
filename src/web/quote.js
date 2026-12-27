@@ -1,19 +1,13 @@
+import { speechFor } from "./voices.js";
+
 // Lets a ruling card say its best line out loud, in the browser's own voice.
 (() => {
   const synth = window.speechSynthesis;
   const buttons = document.querySelectorAll("button[data-quote]");
   if (!synth || !window.SpeechSynthesisUtterance) return;
-  synth.getVoices(); // Some browsers only load their voices once asked.
 
-  const PIDGIN = /\b(dey|dem|wey|abeg|una|wetin|sef|no fit|na|don)\b/i;
   let turn = 0;
   const say = (on) => document.dispatchEvent(new CustomEvent("speaking", { detail: on }));
-
-  function voiceFor(quote, judge) {
-    const english = synth.getVoices().filter((v) => /^en/i.test(v.lang));
-    const nigerian = PIDGIN.test(quote) && english.find((v) => /^en[-_]NG/i.test(v.lang));
-    return nigerian || english[judge ? 0 : 1 % (english.length || 1)] || null;
-  }
 
   for (const button of buttons) {
     button.hidden = false;
@@ -31,12 +25,8 @@
       const speak = () => {
         if (spoken || mine !== turn) return;
         spoken = true;
-        const speech = new SpeechSynthesisUtterance(quote);
+        const speech = speechFor(judge ? "JUDGE" : "DEFENDANT", quote);
         button.speech = speech; // Some browsers go quiet if this is thrown away early.
-        speech.voice = voiceFor(quote, judge);
-        speech.lang = speech.voice?.lang ?? "en";
-        speech.pitch = judge ? 0.7 : 1.25;
-        speech.rate = 0.95;
         speech.onstart = () => mine === turn && (button.textContent = "Speaking...", say(true));
         speech.onend = () => mine === turn && (button.textContent = "Hear it again", say(false));
         speech.onerror = () => mine === turn && (button.textContent = "No voice here. Try another browser");

@@ -18,7 +18,7 @@ const MOODS = [
   ["smug", /smug|proud|grin|triumph|haught|laugh|cheer|chuckl|bright|cool|dream|delight/],
   ["sad", /sigh|quiet|soft|groan|winc|yawn|sad|whisper|weary|stiff/],
 ];
-const moodOf = (text) => {
+export const moodOf = (text) => {
   const cue = /\[([^\]]+)\]/.exec(text)?.[1].toLowerCase();
   return (cue && MOODS.find(([, words]) => words.test(cue))?.[0]) || "";
 };

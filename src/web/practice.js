@@ -1,5 +1,6 @@
 import { detect, nameOf } from "./cast.js";
-import { createStage } from "./stage.js";
+import { createStage, moodOf } from "./stage.js";
+import { speechFor } from "./voices.js";
 
 // The practice courtroom. It speaks the same messages as Twilio's Conversation
 // Relay, but uses the browser's own voices and speech recognition.
@@ -12,10 +13,10 @@ const asked = new URLSearchParams(location.search);
 const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
 
 const CAST = {
-  JUDGE: { name: "Judge", colour: "#5b2a8c", pitch: 0.7, rate: 0.98 },
-  DEFENDANT: { name: "The defendant", colour: "#c91f30", pitch: 1.25, rate: 1.05 },
-  WITNESS: { name: "The witness", colour: "#1d7a41", pitch: 0.95, rate: 1.12 },
-  CLERK: { name: "Clerk", colour: "#2b4bd0", pitch: 1.5, rate: 1.15 },
+  JUDGE: { name: "Judge", colour: "#5b2a8c" },
+  DEFENDANT: { name: "The defendant", colour: "#c91f30" },
+  WITNESS: { name: "The witness", colour: "#1d7a41" },
+  CLERK: { name: "Clerk", colour: "#2b4bd0" },
 };
 
 let socket;
@@ -124,21 +125,28 @@ function play(url, then = () => {}) {
   };
 }
 
-// Speaking
+// The screen
 
-// Apple lists its joke voices first, and a judge should not sound like a bell.
-const JOKES = /^(Albert|Bad News|Bahh|Bells|Boing|Bubbles|Cellos|Good News|Jester|Organ|Superstar|Trinoids|Whisper|Wobble|Zarvox)\b/;
-// Some browsers only load their voices once asked.
-window.speechSynthesis?.getVoices();
-
-/** Different voices where the device has them. Otherwise pitch tells them apart. */
-function voiceFor(who) {
-  const all = window.speechSynthesis?.getVoices() ?? [];
-  const speakers = all.filter((v) => v.lang.toLowerCase().startsWith("en"));
-  const serious = speakers.filter((v) => !JOKES.test(v.name ?? ""));
-  const english = serious.length ? serious : speakers;
-  return english[Object.keys(CAST).indexOf(who) % (english.length || 1)] ?? null;
+/**
+ * Some phone browsers give a height that includes their own toolbars, which
+ * hides the buttons, so take the smallest height that anything admits to.
+ */
+function fit() {
+  let tall = innerHeight;
+  // A keyboard also makes this smaller, but the browser moves the page for that.
+  const view = window.visualViewport;
+  if (view && document.activeElement !== $("text")) tall = Math.min(tall, view.height * view.scale);
+  // In case Chrome on an iPhone admits to nothing: measured, its bars and the clock take this much.
+  if (/CriOS/.test(navigator.userAgent) && screen.height >= 812 && innerHeight > innerWidth) tall = Math.min(tall, screen.height - 182);
+  const court = document.querySelector(".court");
+  court.style.setProperty("--tall", `${Math.round(tall)}px`);
+  court.classList.toggle("snug", tall <= 720 && innerWidth < 600);
 }
+fit();
+addEventListener("resize", fit);
+window.visualViewport?.addEventListener("resize", fit);
+
+// Speaking
 
 function enqueue(text, final) {
   const words = plain(text).trim();
@@ -231,12 +239,8 @@ function next() {
     if (lit > shown) follow(spans[lit - 1]);
   }, 85);
   if (mute || !window.speechSynthesis) return setTimeout(finished, readingTime);
-  const speech = new SpeechSynthesisUtterance(item.words);
+  const speech = speechFor(item.role, item.words, moodOf(item.text));
   item.speech = speech;
-  speech.pitch = CAST[item.role].pitch;
-  speech.rate = CAST[item.role].rate;
-  const voice = voiceFor(item.role);
-  if (voice) speech.voice = voice;
   speech.onend = finished;
   speech.onerror = () => setTimeout(finished, readingTime);
   speech.onboundary = (event) => (item.reached = event.charIndex);
@@ -335,10 +339,17 @@ function hush() {
 
 // Listening
 
+/** Google knows Nigerian English, but only listens for it if asked. Apple does not have it. */
+function accent() {
+  const lagos = Intl.DateTimeFormat().resolvedOptions().timeZone === "Africa/Lagos";
+  if (lagos && /Android/.test(navigator.userAgent)) return "en-NG";
+  return navigator.language.startsWith("en") ? navigator.language : "en-US";
+}
+
 function listen() {
   if (over || ears || !Recognition) return button(), setStatus("Your turn. Type your answer below.");
   ears = new Recognition();
-  ears.lang = navigator.language.startsWith("en") ? navigator.language : "en-US";
+  ears.lang = accent();
   ears.interimResults = true;
   let said = "";
   ears.onresult = (event) => {
@@ -363,9 +374,16 @@ function listen() {
     else if (!blocked && !current && !over) setStatus("I didn't hear you. Tap Talk, or type below.");
   };
   try {
+    // Words said before the microphone is open are lost, so only ask once it is.
+    const ready = () => {
+      clearTimeout(opening);
+      if (ears && !said) setStatus("Your turn. Say it out loud.");
+    };
+    const opening = setTimeout(ready, 1200);
+    ears.onaudiostart = ready;
+    setStatus("One second...");
     ears.start();
     button("listening");
-    setStatus("Your turn. Say it out loud.");
   } catch {
     ears = null;
     button();

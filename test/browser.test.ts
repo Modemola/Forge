@@ -213,3 +213,14 @@ test("the dock on the front page shows what was typed last", options, async () =
   await kind("cat");
   await page.close();
 });
+
+test("Chrome on an iPhone hides its own toolbars' height, so the buttons are kept above them", options, async () => {
+  const iphone = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/130.0 Mobile/15E148 Safari/604.1";
+  const page = await browser.newPage({ userAgent: iphone, viewport: { width: 393, height: 759 }, screen: { width: 393, height: 852 } });
+  await page.addInitScript(VOICE);
+  await page.goto(`${site}/practice?sue=my+kettle`);
+  await page.click("#start");
+  const bottom = await page.evaluate(() => document.querySelector(".tools")!.getBoundingClientRect().bottom);
+  assert.ok(bottom <= 852 - 182, `the last button ends at ${bottom}`);
+  await page.close();
+});
