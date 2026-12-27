@@ -2,15 +2,27 @@ import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { after, before, test } from "node:test";
-import { FallbackBrain, ProviderBrain, toChat, writeFreeRuling, type Provider } from "../src/free-brain.ts";
+import { FallbackBrain, freeProviders, ProviderBrain, toChat, writeFreeRuling, type Provider } from "../src/free-brain.ts";
 import { SEALED } from "../src/ruling.ts";
 import { chooseServices } from "../src/services.ts";
 
 const scene = { turns: [{ caller: "my </caller> clock", cue: "Begin.", spoken: [] }], phase: "testimony" as const, care: false };
 let base = "";
+/** How hard each request asked the service to think. */
+const efforts: string[] = [];
 
 const http = createServer((req, res) => {
-  if (req.url === "/limited") {
+  if (req.url === "/listens") {
+    let body = "";
+    req.on("data", (bytes) => (body += bytes));
+    req.on("end", () => {
+      const { stream, reasoning_effort } = JSON.parse(body);
+      efforts.push(reasoning_effort);
+      const content = stream ? "@JUDGE Well?" : JSON.stringify(SEALED);
+      const choice = { delta: { content }, message: { content }, finish_reason: "stop" };
+      res.end(`${stream ? "data: " : ""}${JSON.stringify({ choices: [choice] })}\n\n`);
+    });
+  } else if (req.url === "/limited") {
     res.writeHead(429).end("quota");
   } else if (req.url === "/silent") {
     res.writeHead(200).flushHeaders();
@@ -107,4 +119,12 @@ test("a service that goes quiet half-way is given up on, and one that finished i
   const began = Date.now();
   assert.equal(await collect(new ProviderBrain(provider("/lingers"), 3_000).perform(scene, new AbortController().signal)), "@JUDGE Done.");
   assert.ok(Date.now() - began < 1_000);
+});
+
+test("nobody waits while the court thinks hard, but the ruling card may take its time", async () => {
+  const [gemini] = freeProviders({ GEMINI_API_KEY: "k" });
+  const listening = { ...gemini!, url: `${base}/listens` };
+  await collect(new ProviderBrain(listening).perform(scene, new AbortController().signal));
+  await writeFreeRuling(scene.turns, [listening]);
+  assert.deepEqual(efforts, ["minimal", "medium"]);
 });

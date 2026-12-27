@@ -4,7 +4,7 @@ import { parseRuling, RULING_FIELDS, RULING_PROMPT, SCHEMA, transcript, type Rul
 import { SYSTEM_PROMPT } from "./script.ts";
 
 /** A service with a chat completions endpoint, such as Gemini or Groq. */
-export type Provider = { name: string; url: string; key: string; model: string; effort?: string };
+export type Provider = { name: string; url: string; key: string; model: string; effort?: string; rulingEffort?: string };
 
 type ChatMessage = { role: "system" | "user" | "assistant"; content: string };
 
@@ -18,8 +18,11 @@ export function freeProviders(env: NodeJS.ProcessEnv = process.env): Provider[] 
         url: "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
         key: env.GEMINI_API_KEY,
         model: model.trim(),
-        // A moment's thought is what makes it notice the joke.
-        effort: env.GEMINI_EFFORT || "medium",
+        // More thought takes four to seven seconds, a silence no caller will sit through.
+        // The private note that opens each reply is where it finds the joke.
+        effort: env.GEMINI_EFFORT || "minimal",
+        // The card is written while the judge is still talking, so it can take its time.
+        rulingEffort: "medium",
       });
     }
   }
@@ -134,7 +137,7 @@ export class FallbackBrain implements Brain {
   #brains: Brain[];
   #patienceMs: number;
 
-  constructor(brains: Brain[], patienceMs = 3_000) {
+  constructor(brains: Brain[], patienceMs = 1_200) {
     this.#brains = brains;
     this.#patienceMs = patienceMs;
   }
@@ -210,6 +213,7 @@ export async function writeFreeRuling(turns: Turn[], providers: Provider[], paus
       const response = await request(
         provider,
         {
+          reasoning_effort: provider.rulingEffort ?? provider.effort,
           response_format: { type: "json_schema", json_schema: { name: "ruling", strict: true, schema: SCHEMA } },
           messages: [
             { role: "system", content: `${RULING_PROMPT}\n\nReply with one JSON object with these string fields:\n${RULING_FIELDS}` },

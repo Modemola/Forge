@@ -88,7 +88,7 @@ const TIMING: Timing = {
   firstWordMs: 10_000,
   maxCallMs: 8 * 60_000,
   rustleMs: 900,
-  stallMs: 4_000,
+  stallMs: 3_000,
   answerMs: 7_000,
 };
 
