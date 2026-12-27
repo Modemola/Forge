@@ -5,7 +5,7 @@ services:
     runtime: docker
     plan: free
     healthCheckPath: /health
-    branch: dev/clever-darwin-mxkfa8
+    branch: main
     envVars:
       - key: GEMINI_API_KEY
         sync: false
