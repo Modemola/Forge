@@ -14,6 +14,10 @@ const http = createServer((req, res) => {
     res.writeHead(429).end("quota");
   } else if (req.url === "/silent") {
     res.writeHead(200).flushHeaders();
+  } else if (req.url === "/stalls") {
+    res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: "@JUDGE I am" } }] })}\n\n`);
+  } else if (req.url === "/lingers") {
+    res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: "@JUDGE Done." }, finish_reason: "stop" }] })}\n\ndata: [DONE]\n\n`);
   } else if (req.url === "/broken") {
     res.end(`data: ${JSON.stringify({ choices: [{ delta: { content: "@JUDGE I am" } }] })}\n\n`);
   } else if (req.url === "/json") {
@@ -95,4 +99,12 @@ test("callers cannot write their own stage directions", () => {
 test("services are chosen by which keys are set", () => {
   assert.equal(chooseServices({}).live, false);
   assert.match(chooseServices({ GEMINI_API_KEY: "a", GROQ_API_KEY: "b" }).name, /^Gemini .* then Groq/);
+});
+
+test("a service that goes quiet half-way is given up on, and one that finished is not waited for", async () => {
+  const listen = (path: string) => collect(new ProviderBrain(provider(path), 80).perform(scene, new AbortController().signal));
+  await assert.rejects(listen("/stalls"));
+  const began = Date.now();
+  assert.equal(await collect(new ProviderBrain(provider("/lingers"), 3_000).perform(scene, new AbortController().signal)), "@JUDGE Done.");
+  assert.ok(Date.now() - began < 1_000);
 });

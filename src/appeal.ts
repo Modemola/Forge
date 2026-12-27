@@ -47,6 +47,8 @@ export function spokenDigits(id: string): string {
 
 /** Finds six digits, whether they arrive as "588-824" or "five double eight, eight two four". */
 export function caseNumber(text: string): string | null {
+  const intact = /(?<!\d[\s,-]?)(\d{3})[\s-]?(\d{3})(?![\s,-]?\d)/.exec(text);
+  if (intact) return intact[1]! + intact[2]!;
   const digits = text
     .toLowerCase()
     .replace(/\b(oh|o)\b/g, "zero")
@@ -57,8 +59,9 @@ export function caseNumber(text: string): string | null {
   return /(?<!\d)\d{6}(?!\d)/.exec(digits)?.[0] ?? null;
 }
 
+/** Things can also lose their appeal, which is no reason to look for a case number. */
 export function wantsAppeal(text: string): boolean {
-  return /\bappeal(s|ing)?\b/i.test(text);
+  return /\b(i['’]?m|i am|we['’]?re|we are) appealing\b|\bappeals (court|case)\b|(?<!\b(its|no|any|all|zero|real|curb|mass|sex|his|her|their|whose) )\bappeal\b(?! to (me|my|us|you|any|no|every|people|the))/i.test(text);
 }
 
 export const WHICH_CASE: Line[] = [

@@ -34,9 +34,9 @@ export function practicePage(suing = "", appeal = false): string {
     "Sue Anything: the courtroom",
     `<div id="stage" class="stage" aria-hidden="true"></div>
 <main id="lobby" class="lobby"><h1>${escape(title)}</h1>
-<p>${what}</p><p class="tip">Your browser will ask for the microphone. You can type instead.</p>
-<button id="start" type="button">Enter the court</button></main>
-<section class="panel" aria-label="The trial"><div class="inner">
+<p>${what}</p><p id="tip" class="tip">Your browser will ask for the microphone. You can type instead.</p>
+<button id="start" type="button" data-suing="${escape(suing)}">Enter the court</button></main>
+<section id="panel" class="panel" aria-label="The trial" tabindex="-1"><div class="inner">
 <div id="caption"><span id="who" hidden></span><p id="words"></p></div>
 <p id="status" role="status"></p>
 <div id="controls">
@@ -44,9 +44,9 @@ export function practicePage(suing = "", appeal = false): string {
 <form id="form"><input id="text" aria-label="Type your answer" placeholder="Or type it here" maxlength="600" autocomplete="off" enterkeyhint="send"><button class="blue">Send</button></form>
 <div class="tools"><label><input id="mute" type="checkbox"> Mute the court</label><button id="history" type="button">Transcript</button></div>
 </div>
-<div id="final" class="final" hidden><h2 id="outcome"></h2><p id="after"></p><div><a id="card" class="button" href="/" hidden>See your ruling</a><a id="again" class="button plain" href="/">Sue something else</a></div></div>
+<div id="final" class="final" hidden><h2 id="outcome" tabindex="-1"></h2><p id="after"></p><div><a id="card" class="button" href="/" hidden>See your ruling</a><a id="again" class="button plain" href="/">Sue something else</a></div></div>
 </div></section>
-<section id="record" aria-label="Everything said so far" hidden><button id="close" class="plain" type="button">Close</button><div id="log"></div></section>
+<section id="record" role="dialog" aria-modal="true" aria-label="Everything said so far" hidden><button id="close" class="plain" type="button">Close</button><div id="log"></div></section>
 <footer>Every voice is AI. Your browser turns your speech into text, and some browsers send the audio to their maker to do it. An outside AI service then reads that text, so please keep private details out of it. This is comedy, not legal advice.</footer>`,
     { kind: "court", script: "practice.js", colour: "#2a1233", head: `<link rel="modulepreload" href="${asset("stage.js")}">` },
   );

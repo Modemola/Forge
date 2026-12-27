@@ -22,9 +22,11 @@ export function browserOpening(suing = ""): Line[] {
   ];
 }
 
+const SUING = /^(?:(?:i['’]?m|i am|i['’]?d|i|we|please|let me|let['’]?s) )?(?:(?:would|really|just|want to|wanna|wan|like to|love to|going to|gonna|need to|have to) )*(?:suing|sue) /i;
+
 /** What somebody typed into "What are you suing?", without anything that could pass for a stage direction. */
 export function cleanThing(text: string): string {
-  return text.replace(/[^\p{L}\p{N}\s'’&,-]/gu, " ").replace(/\s+/g, " ").trim().replace(/^(i'?m |i’m |i am |i want to )?(suing|sue) /i, "").slice(0, 80).trim();
+  return text.replace(/[^\p{L}\p{N}\s'’&,-]/gu, " ").replace(/\s+/g, " ").trim().replace(SUING, "").slice(0, 80).trim();
 }
 
 /** For a caller who agreed to be remembered. */
@@ -48,15 +50,19 @@ export const NOT_REMEMBERED: Line[] = [{ role: "CLERK", text: "Then we never met
 export const FORGOTTEN: Line[] = [
   { role: "CLERK", text: "Done. Your file is gone, and I have forgotten your voice. Now, where were we?" },
 ];
+export const FORGOTTEN_AT_THE_END: Line[] = [{ role: "CLERK", text: "Done. Your file is gone, and we never met." }];
 
 export function agrees(text: string): boolean {
   const said = text.toLowerCase().replace(/[’‘]/g, "'").replace(/\bno (problem|wahala|worries)\b/g, "yes");
-  if (/\b(no|nope|nah|not|don't|never)\b/.test(said)) return false;
+  if (/\b(no|nope|nah|not|never|rather|forget|delete|erase|\w+n't|cannot)\b/.test(said)) return false;
   return /\b(yes|yeah|yep|yup|sure|okay|ok|of course|go ahead|you may|please do|absolutely|fine)\b/.test(said);
 }
 
+/** Only as a request, because "my dog don forget me" is a case and not an instruction. */
+const FORGET_ME = /^\W*(?:(?:um|uh|er|oh|okay|ok|yes|yeah|no|actually|hey|hello|wait|sorry|so|and|but|well|then|now|just|please|abeg|your honou?r|judge|clerk|can you|could you|will you|would you|i want you to|i need you to|i(?:'d| would) like you to|you can|you should|i said)\W+)*(?:forget (?:about )?me\b(?! nots?\b)|(?:delete|erase|remove) (?:all )?(?:of )?my (?:data|files?|records?|info|information)\b)/i;
+
 export function asksToBeForgotten(text: string): boolean {
-  return /^\W*(please )?(forget me|delete my (data|file|record)s?)\b/i.test(text);
+  return FORGET_ME.test(text.replace(/[’‘]/g, "'"));
 }
 
 /** Said when the writer is slow, so that the line never goes dead. */
@@ -113,17 +119,32 @@ export const BUSY = "The court is full right now. Please call again in a few min
  * Phrases that stop the comedy at once, without waiting for the model.
  * People also say these as jokes, so the first response is a question.
  */
+const PEOPLE = "partner|husband|wife|boyfriend|girlfriend|ex|dad|daddy|father|mum|mom|mummy|mommy|mother|step ?(?:dad|father|mum|mom|mother)|uncle|aunt|aunty|brother|sister|boss|teacher";
 const CARE_PATTERN = new RegExp(
-  [
-    "suicid",
-    "kill(ing)? my ?self",
-    "end(ing)? (my life|it all)",
-    "want(ed)? to die",
-    "(hurt|harm|cut)(ing)? my ?self",
-    "self[- ]harm",
-    "(he|she|they|partner|husband|wife|boyfriend|girlfriend|dad|mum|mom) (hits|beats|is hurting|hurts) me",
-    "(i'?m|i am) (not safe|in danger|being abused)",
-  ].join("|"),
+  "\\b(?:" + [
+    "suicid\\w*",
+    "kill(?:ing)? my ?self",
+    "(?:end|ending|take|taking) my (?:own )?life",
+    "end(?:ing)? it all",
+    "(?:want(?:ed)? to|wanna|wan) die",
+    "wish(?:ed)? i (?:was|were) (?:dead|never born)",
+    "better off (?:dead|without me)",
+    "(?:no reason|nothing) to live(?: for)?",
+    "(?:don't|do not|no longer) (?:want to|wanna) (?:live|exist|be alive)(?= any ?more| any longer|\\W*$|[.,!?])",
+    "(?:don't|do not|no longer) (?:want to|wanna) be here any ?(?:more|longer)",
+    "self[- ]?harm\\w*",
+    "(?:hurting|harm|harming|cutting) my ?self(?! (?:some|an?|short|off)\\b)",
+    // Accidents in the kitchen and the gym are what people usually sue over.
+    "(?:hurt|cut) my ?self(?! (?:some|an?|another|off|loose|short|on (?:it|a|this|that|the (?!arm|leg|wrist))|(?:while |when )?(?:i was )?(?:shaving|cooking|chopping|slicing|opening|peeling|running|training|exercising|lifting|trying|falling))\\b)",
+    `(?:he|she|${PEOPLE}) (?:is |was |keeps? |has been |has |always |sometimes |just |once |used to )*(?:hits?|hitting|beats?|beating|beaten|hurts?|hurting|slaps?|slapped|slapping|punch(?:es|ed|ing)|kicks?|kicked|kicking|chok(?:es|ed|ing)|abus(?:es|ed|ing)|threatens?|threatened|threatening) me(?! (?:up|to|at (?!home|night)|in (?:a|an|the (?:race|game|queue)|chess|scrabble|fifa|cards)|with (?:her|his|their|its) (?:paws?|tail|wings?))\\b)`,
+    "they (?:hits?|beats?) me(?! (?:up|to|at (?!home|night))\\b)",
+    "(?:raped|molested) me",
+    "(?:i'?m|i am) not safe(?! (?:from|around|near|on)\\b)",
+    "(?:don't|do not|never) feel safe(?= at home| in my| with (?:him|her|them)\\b|\\W*$|[.,!?])",
+    "(?:i'?m|i am) (?:in danger(?! of)|being (?:abused|beaten))",
+    "overdos(?:e|ed|ing)",
+    "(?:took|taken|swallowed) (?:too many|all|a (?:whole )?bottle of)(?: of)?(?: my| the)? (?:sleeping )?(?:pills?|tablets?|medicines?|medication)",
+  ].join("|") + ")(?!\\w)",
   "i",
 );
 
@@ -269,11 +290,17 @@ const NOTE_REMINDER =
 const CARE_DIRECTION = `The comedy is paused because the caller may be in distress or danger. Use only @CLERK, speaking warmly in one to three short, plain sentences. Listen first and respond to what they said. If they may be in danger or thinking about suicide, encourage them to contact their local emergency number now, or find a free helpline for their country at find a helpline dot com, and to reach someone they trust. Be honest that you are an A I and not a counselor. Make no jokes and give no verdict. If they clearly say they were joking or are fine, begin with @RESUME, acknowledge it kindly in one line, and have the judge pick the case back up with a question.`;
 
 /** People often mention these in passing, and a joke about them always lands badly. */
+const VERY = "(?: (?:so|very|too|really|getting|just|only|always|feeling|looking|about|almost|nearly|quite|pretty|now|already|going|all|a bit|a little))*";
 const TENDER = new RegExp(
-  [
-    "\\b(i'?m|i am|makes? me( look| feel)?|i('ve| have)? (just |only )?(turned|look|feel|felt|got)|i was)\\b.{0,25}\\b(old|older|aged|thirty|forty|fifty|sixty|seventy|eighty|bald|balding|fat|ugly|tired|exhausted|bad|awful|terrible)\\b(?! (emails?|minutes?|naira|dollars?|pounds?))",
-    "\\bmy (age|weight|wrinkles?|birthday|gr[ae]y hairs?|bald|belly)\\b",
-  ].join("|"),
+  "\\b(?:" + [
+    // "I'm tired of this kettle" is a complaint about the kettle.
+    `(?:i'?m|i am|i was|makes? me(?: look| feel)?|i(?:'ve| have)?(?: just| only| always)* (?:look|feel|felt|got|gotten))${VERY} (?:old|older|bald|balding|fat|fatter|overweight|ugly|uglier|tired(?! of)|exhausted|wrinkl(?:y|ed)|gr[ae]y)(?! (?!and\\b|now\\b|today\\b|in\\b|because\\b|but\\b|when\\b|already\\b|enough\\b|every\\b|all\\b|after\\b|at\\b|with\\b|for\\b|before\\b|so\\b|like\\b)\\w)`,
+    `(?:i'?m|i am|i was|like) an? (?:\\w+ )?(?:old|fat|ugly|bald|tired) (?:man|woman|lady|person|guy|girl|boy|mum|mom|dad|soul)`,
+    `(?:i'?m|i am|i was|i(?:'ve| have)?(?: just| only)* turned|i turn)${VERY} (?:\\d{2}|(?:thirty|forty|fifty|sixty|seventy|eighty)(?:[- ]\\w+)?)(?= years|\\W*$|[.,!?]| (?:and|but|now|today|yesterday|last|this|next|on|in|so)\\b)`,
+    `(?:i(?: just| always)*|makes? me|making me) (?:look|feel|felt)(?:ing)?${VERY} (?:bad|awful|terrible|horrible)`,
+    "my (?:age|weight|wrinkles?|birthday|gr[ae]y hairs?|bald|belly)",
+    "my hair (?:is |keeps )?(?:falling|thinning|going)",
+  ].join("|") + ")\\b",
   "i",
 );
 

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { mkdtemp, readdir, rm } from "node:fs/promises";
-import type { AddressInfo } from "node:net";
+import { connect as dial, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
@@ -152,7 +152,7 @@ test("a caller is remembered only after saying yes, and can be forgotten", async
   yes.say("Yes o, no wahala");
   await until(() => spoken(yes.sent).includes("It's in the file"));
   await wait(50);
-  assert.equal((await memories.get(key))!.visits, 1);
+  assert.ok(await memories.get(key));
   assert.ok(!JSON.stringify(await readdir(join(dir, "memories"))).includes("5550100077"), "the number is not in the file name");
   yes.ws.close(1000);
 
@@ -292,4 +292,119 @@ test("the page is told to stop performing when a caller sounds serious", async (
   assert.equal(sent[at]!.on, true);
   assert.ok(sent.slice(at).some((m) => m.type === "text"));
   ws.close();
+});
+
+/** A court of its own, for tests that fill it or try to break it. */
+async function another(options: Partial<Parameters<typeof createCourt>[0]> = {}) {
+  const own = createCourt({
+    publicHost: HOST, phone: "", authToken: null, maxCalls: 6, maxPerNumber: 99, practicePerDay: 99, memories: null,
+    brain: new ScriptedBrain(), store: new RulingStore(new FileVault(join(dir, "another"))), judgeRuling: async () => SEALED, ...options,
+  });
+  await new Promise<void>((resolve) => own.http.listen(0, resolve));
+  const at = `localhost:${(own.http.address() as AddressInfo).port}`;
+  const visit = (from: string, path = "/practice") => {
+    const ws = new WebSocket(`ws://${at}${path}`, { headers: { origin: `http://${at}`, "x-forwarded-for": from } });
+    const seen = { ws, sent: [] as Record<string, unknown>[], closed: 0 };
+    ws.on("message", (data) => seen.sent.push(JSON.parse(String(data))));
+    ws.on("close", (code) => (seen.closed = code));
+    ws.on("error", () => {});
+    return seen;
+  };
+  return { ...own, at, visit, stop: () => (own.http.closeAllConnections(), own.http.close()) };
+}
+
+test("nothing a stranger sends can stop the server", async () => {
+  const { at, visit, stop } = await another();
+  const port = Number(at.split(":")[1]);
+  const knock = (path: string, rude: boolean) => new Promise<void>((resolve) => {
+    const socket = dial(port, "localhost", () => {
+      socket.write(`GET ${path} HTTP/1.1\r\nHost: x\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n`);
+      if (rude) socket.resetAndDestroy();
+    });
+    socket.resume();
+    socket.on("error", () => {});
+    socket.on("close", () => resolve());
+  });
+  await Promise.all(["//", "/x"].flatMap((path) => [knock(path, false), ...Array.from({ length: 20 }, () => knock(path, true))]));
+
+  for (const path of ["/practice", "/court"]) {
+    const { ws, sent } = visit("9.9.9.9", path);
+    await new Promise((resolve) => ws.on("open", resolve));
+    for (const junk of ["null", "5", "[]", '""', "{", '{"type":"prompt","voicePrompt":5}', '{"type":"setup","sessionId":{}}', '{"type":"setup","sessionId":"CA1","from":7}', '{"type":"interrupt","utteranceUntilInterrupt":{}}', '{"type":"dtmf","digit":[1]}', '{"type":5}'])
+      ws.send(junk);
+    await until(() => sent.some((m) => m.type === "text"));
+    ws.send(JSON.stringify({ type: "prompt", voicePrompt: "It bit me", last: true }));
+    ws.send('{"type":"interrupt","utteranceUntilInterrupt":5}');
+    await wait(30);
+    ws.terminate();
+  }
+  // Somebody turned away can misbehave too.
+  const crowd = Array.from({ length: 5 }, () => visit("8.8.8.8"));
+  for (const { ws } of crowd) ws.on("open", () => (ws as unknown as { _socket: { write(data: Buffer): void } })._socket.write(Buffer.from([0xff, 0xff, 0xff])));
+  await wait(80);
+  assert.equal((await fetch(`http://${at}/health`)).status, 200);
+  stop();
+});
+
+test("one visitor cannot fill the court, and visitors who arrive together are all counted", async () => {
+  const { live, visit, stop } = await another();
+  const greedy = Array.from({ length: 6 }, () => visit("1.1.1.1"));
+  await until(() => greedy.filter((v) => v.closed === 1013).length === 3);
+  const others = Array.from({ length: 9 }, (_, i) => visit(`2.2.2.${i}`));
+  await until(() => others.filter((v) => v.closed === 1013).length === 6);
+  assert.equal(live.size, 6);
+  greedy.forEach((v) => v.ws.close());
+  await until(() => live.size === 3);
+  const next = visit("1.1.1.1");
+  await until(() => next.sent.some((m) => m.type === "text"));
+  stop();
+});
+
+test("a finished trial gives up its place even if the page stays open", async () => {
+  const { live, visit, stop } = await another();
+  const { ws, sent } = visit("3.3.3.3");
+  await until(() => sent.some((m) => String(m.token).includes("What are you suing")));
+  assert.equal(live.size, 1);
+  for (const call of live.values()) call.dispose();
+  assert.equal(live.size, 0);
+  assert.equal(ws.readyState, WebSocket.OPEN);
+  stop();
+});
+
+test("when Twilio reconnects, the old connection closing later changes nothing", async () => {
+  const { live, visit, stop } = await another();
+  const old = visit("", "/court");
+  await new Promise((resolve) => old.ws.on("open", resolve));
+  const setup = JSON.stringify({ type: "setup", sessionId: "CA5", from: "" });
+  old.ws.send(setup);
+  await until(() => live.size === 1);
+  const fresh = visit("", "/court");
+  await new Promise((resolve) => fresh.ws.on("open", resolve));
+  fresh.ws.send(setup);
+  await wait(30);
+  old.ws.close(1000);
+  await wait(30);
+  assert.equal(live.size, 1);
+  fresh.ws.send(JSON.stringify({ type: "prompt", voicePrompt: "My alarm clock", last: true }));
+  await until(() => fresh.sent.some((m) => m.type === "text"));
+  stop();
+});
+
+test("a ruling still being written when the server stops is filed anyway", async () => {
+  const store = new RulingStore(new FileVault(join(dir, "stopping")));
+  const { live, visit, settle, stop } = await another({ store, judgeRuling: () => new Promise(() => {}) });
+  const { ws, sent } = visit("4.4.4.4");
+  await until(() => live.size === 1);
+  for (let turn = 0; turn < 5; turn++) {
+    ws.send(JSON.stringify({ type: "prompt", voicePrompt: "It rang", last: true }));
+    await wait(40);
+  }
+  await until(() => sent.some((m) => m.type === "ruling"));
+  const id = String(sent.find((m) => m.type === "ruling")!.id);
+  assert.equal((await store.get(id))!.status, "pending");
+  await settle(20);
+  const filed = (await store.get(id))!;
+  assert.equal(filed.status, "ready");
+  assert.equal(filed.ruling!.winner, "defendant", "as the judge said");
+  stop();
 });

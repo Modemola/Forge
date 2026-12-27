@@ -9,8 +9,8 @@ export type Memory = {
   greeting: string;
   title: string;
   winner: Ruling["winner"];
+  /** So that the next trial has a different surprise. */
   twist: Twist;
-  visits: number;
 };
 
 /**

@@ -37,7 +37,25 @@ let ruled = "";
 let nextWitness = null;
 let ticking;
 
-const send = (message) => socket?.readyState === 1 && socket.send(JSON.stringify(message));
+/** Said before the line was open. */
+let early = [];
+/** Interruptions the court has not answered yet, and what arrived in the meantime. */
+let unanswered = 0;
+let held = [];
+
+function send(message) {
+  if (socket?.readyState === 1) socket.send(JSON.stringify(message));
+  else if (socket?.readyState === 0) early.push(message);
+}
+/** Lets the court know that an answer is on its way, so that it does not take this for silence. */
+let mentioned = 0;
+function stillTalking(words) {
+  if (over || !words.trim() || Date.now() - mentioned < 2000) return;
+  mentioned = Date.now();
+  send({ type: "prompt", voicePrompt: "...", last: false });
+}
+/** Once the verdict has been written, talking over it would lose it. */
+const ruling = () => locked || queue.some((item) => item.final);
 const plain = (text) => text.replace(/\[[^\]]*\]/g, " ").replace(/\bA I\b/g, "AI").replace(/\s+/g, " ");
 
 function add(kind, name, text) {
@@ -101,16 +119,24 @@ function play(url, then = () => {}) {
       try {
         source?.stop();
       } catch {}
+      done();
     },
   };
 }
 
 // Speaking
 
+// Apple lists its joke voices first, and a judge should not sound like a bell.
+const JOKES = /^(Albert|Bad News|Bahh|Bells|Boing|Bubbles|Cellos|Good News|Jester|Organ|Superstar|Trinoids|Whisper|Wobble|Zarvox)\b/;
+// Some browsers only load their voices once asked.
+window.speechSynthesis?.getVoices();
+
 /** Different voices where the device has them. Otherwise pitch tells them apart. */
 function voiceFor(who) {
   const all = window.speechSynthesis?.getVoices() ?? [];
-  const english = all.filter((v) => v.lang.toLowerCase().startsWith("en"));
+  const speakers = all.filter((v) => v.lang.toLowerCase().startsWith("en"));
+  const serious = speakers.filter((v) => !JOKES.test(v.name ?? ""));
+  const english = serious.length ? serious : speakers;
   return english[Object.keys(CAST).indexOf(who) % (english.length || 1)] ?? null;
 }
 
@@ -120,6 +146,7 @@ function enqueue(text, final) {
   introduce(words);
   queue.push({ role, words, text, final });
   if (!current) next();
+  else if (final) button();
 }
 
 /** Works out who should be standing where from what is being said. */
@@ -197,7 +224,11 @@ function next() {
     const guess = ((performance.now() - began) / readingTime) * item.words.length * 1.1;
     const at = Math.min(Math.max(item.reached ?? 0, item.reached === undefined ? guess : 0), item.words.length);
     stage.talk(item.role, item.words[Math.floor(item.reached === undefined ? at : at + Math.random() * 5)] ?? "a");
-    while (spans[item.shown ?? 0] && spans[item.shown ?? 0].at <= at) spans[item.shown ?? 0].className = "on", item.shown = (item.shown ?? 0) + 1;
+    const shown = item.shown ?? 0;
+    let lit = shown;
+    while (spans[lit] && spans[lit].at <= at) spans[lit++].className = "on";
+    item.shown = lit;
+    if (lit > shown) follow(spans[lit - 1]);
   }, 85);
   if (mute || !window.speechSynthesis) return setTimeout(finished, readingTime);
   const speech = new SpeechSynthesisUtterance(item.words);
@@ -225,6 +256,7 @@ function caption(item) {
   $("who").hidden = false;
   const box = $("words");
   box.replaceChildren();
+  $("caption").scrollTop = 0;
   let at = 0;
   return item.words.split(" ").map((word) => {
     const span = document.createElement("span");
@@ -234,6 +266,13 @@ function caption(item) {
     box.append(span, " ");
     return span;
   });
+}
+
+/** Long speeches scroll, so that the word being said can always be seen. */
+function follow(word) {
+  const box = $("caption");
+  const below = word.getBoundingClientRect().bottom - box.getBoundingClientRect().bottom;
+  if (below > 0) box.scrollTop += below + 4;
 }
 
 /** The caller's own words, as large as everybody else's. */
@@ -251,18 +290,19 @@ function showYou(words) {
 /** The big button says what it will do now. */
 function button(state = "") {
   talk.classList.toggle("listening", state === "listening");
-  talk.disabled = state === "thinking" || locked;
+  talk.disabled = state === "thinking" || ruling();
   talk.textContent =
     state === "listening" ? "Listening..."
     : state === "thinking" ? (calm ? "One moment" : "Thinking")
-    : locked ? "The judge is ruling"
+    : ruling() ? "The judge is ruling"
     : current ? (calm ? "Speak" : "Object!") : "Talk";
   talk.classList.toggle("thinking", state === "thinking");
 }
 
 /** Brings the stamp down once the judge has said it. */
-function decide({ role: who, words }) {
-  if (who !== "JUDGE" || ruled || calm) return;
+function decide({ role: who, words, final }) {
+  // A judge can say "before I find for the plaintiff" at any time, but only rules once.
+  if (who !== "JUDGE" || !final || ruled || calm) return;
   const [stamp, happy] =
     /\bI (hereby )?overturn\b/i.test(words) ? ["Overturned!", true]
     : /\bmy ruling stands\b/i.test(words) ? ["Ruling stands!", false]
@@ -288,6 +328,7 @@ function hush() {
   quiet();
   if (!cut) return;
   const upTo = `${heard} ${(cut.words ?? "").slice(0, cut.reached ?? 0)}`.trim();
+  if (socket?.readyState === 1) unanswered += 1;
   send({ type: "interrupt", utteranceUntilInterrupt: upTo });
   send({ type: "info", name: "agentSpeaking", value: "off" });
 }
@@ -303,6 +344,7 @@ function listen() {
   ears.onresult = (event) => {
     said = [...event.results].map((r) => r[0].transcript).join(" ");
     if (said.trim()) showYou(said.trim());
+    stillTalking(said);
   };
   ears.onerror = (event) => {
     if (event.error === "not-allowed" || event.error === "service-not-allowed") {
@@ -343,7 +385,7 @@ function stopListening() {
 
 function answer(text) {
   const words = text.trim();
-  if (!words || over || locked) return;
+  if (!words || over || ruling()) return;
   if (current) object();
   heard = "";
   add("you", "You", words);
@@ -373,9 +415,18 @@ function setStatus(text) {
 }
 
 function receive(message) {
-  if (message.type === "speaker") {
+  if (message.type === "interrupted") {
+    if (--unanswered > 0) return;
+    const late = held;
+    held = [];
+    // Speech that was already on its way counts for nothing, unless it was the verdict.
+    for (const one of late) if (!message.honoured || !["text", "play"].includes(one.type)) receive(one);
+  } else if (unanswered > 0) {
+    held.push(message);
+  } else if (message.type === "speaker") {
     role = message.role;
     line = null;
+    pending = "";
   } else if (message.type === "text") {
     waiting?.stop();
     line ??= add(role.toLowerCase(), CAST[role].name, "");
@@ -429,6 +480,8 @@ function finish(title = "", after = "") {
   $("outcome").textContent = title || (calm ? "Take care of yourself." : (ENDINGS[ruled] ?? (official ? "The judge has ruled." : "No ruling today.")));
   $("after").textContent = after || (official ? "The clerk has typed it all up." : !calm && ruled === "Dismissed!" ? "The court never heard you. Speak up, or type your answer." : "");
   if (calm) $("again").textContent = "Back to the start";
+  // Whoever cannot see the page hears how it ended.
+  $("outcome").focus({ preventScroll: true });
   if (title || (!official && ruled === "Dismissed!" && !calm)) {
     $("again").textContent = "Try again";
     $("again").href = location.href;
@@ -441,7 +494,17 @@ async function stayAwake() {
   if (over || document.hidden) return;
   awake = await navigator.wakeLock?.request("screen").catch(() => null);
 }
-document.addEventListener("visibilitychange", stayAwake);
+document.addEventListener("visibilitychange", () => {
+  stayAwake();
+  wake();
+});
+
+/** A phone call or a locked screen can put the sound to sleep. */
+function wake() {
+  if (audio && audio.state !== "running" && !document.hidden) audio.resume?.()?.catch?.(() => {});
+}
+
+if (!Recognition) $("tip").textContent = "This browser cannot listen, so you will type your side. The court still talks.";
 
 $("start").onclick = () => {
   // Phones only allow speech that begins with a tap.
@@ -452,32 +515,43 @@ $("start").onclick = () => {
   document.body.classList.add("playing");
   $("lobby").classList.add("gone");
   $("lobby").inert = true;
+  $("panel").focus({ preventScroll: true });
   stage.open();
-  const suing = asked.get("sue")?.trim().slice(0, 80);
+  const { suing } = $("start").dataset;
   if (suing) {
     stage.seat("DEFENDANT", detect(suing) ?? "box", `sue ${suing}`);
   }
   button("thinking");
   talk.textContent = "All rise";
   socket = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/practice${location.search}`);
+  socket.onopen = () => {
+    for (const message of early.splice(0)) send(message);
+  };
   socket.onmessage = (event) => receive(JSON.parse(event.data));
   socket.onclose = (event) => {
     if (over) return;
-    if (event.code === 1013) finish("The court is full.", "Please try again a little later.");
+    hush();
+    // The case was decided before the line went, so nothing is lost.
+    if (ruled && !$("card").hidden) finish();
+    else if (event.code === 1013) finish("The court is full.", "Please try again a little later.");
     else finish("The line dropped.", "That was us or the network, not your case.");
   };
 };
 
 talk.onclick = () => {
+  wake();
   if (ears) return ears.stop();
-  if (locked) return;
+  if (ruling()) return;
   if (current) object();
+  if (!Recognition) $("text").focus();
   listen();
 };
+$("text").oninput = () => stillTalking($("text").value);
 $("form").onsubmit = (event) => {
   event.preventDefault();
+  wake();
   const box = $("text");
-  if (!box.value.trim() || locked) return;
+  if (!box.value.trim() || ruling()) return;
   stopListening();
   answer(box.value);
   box.value = "";
@@ -491,17 +565,19 @@ $("mute").onchange = (event) => {
 };
 $("history").onclick = () => {
   $("record").hidden = false;
+  $("panel").inert = true;
   $("record").scrollTop = $("record").scrollHeight;
   $("close").focus();
 };
 $("close").onclick = () => {
   $("record").hidden = true;
+  $("panel").inert = false;
   $("history").focus();
 };
 addEventListener("keydown", (event) => {
   if (event.key === "Escape" && !$("record").hidden) return $("close").click();
   // The space bar is a second Object button, except where it already means something.
-  if (event.code !== "Space" || over || event.repeat || event.target.closest("input,button,a,#record")) return;
+  if (event.code !== "Space" || over || !$("record").hidden || event.repeat || event.target.closest("input,button,a,#record")) return;
   event.preventDefault();
   if (!talk.disabled) talk.click();
 });

@@ -9,7 +9,7 @@ import type { Brain, Turn } from "./brain.ts";
 import { CourtCall, type Inbound, type Outbound } from "./call.ts";
 import { VOICES, type Role } from "./cast.ts";
 import { escape, closedPage, homePage, missingPage, practicePage, rulingPage } from "./pages.ts";
-import { RulingStore, SEALED, type Ruling } from "./ruling.ts";
+import { RulingStore, sealed, spokenWinner, type Ruling } from "./ruling.ts";
 import { MemoryStore } from "./memory.ts";
 import { chooseDatabase, RedisVault } from "./vault.ts";
 import { SOUNDS, type Sound } from "./sounds.ts";
@@ -36,6 +36,9 @@ export type ServerConfig = {
 
 const RECONNECT_MS = 20_000;
 const PRACTICE_PER_VISITOR = 15;
+const PING_MS = 30_000;
+/** Long enough for the page to hear that the trial is over and hang up first. */
+const LINGER_MS = 5_000;
 const ROLE_OF = new Map(Object.entries(VOICES).map(([role, voice]) => [voice, role as Role]));
 
 function farewell(id: string, host: string): Line[] {
@@ -54,7 +57,15 @@ const BROWSER_FAREWELL: Line[] = [
 export function createCourt(config: ServerConfig) {
   const { publicHost, store, memories, phoneLine = true, practicePerDay = 0 } = config;
   const live = new Map<string, CourtCall>();
+  /** Trials that are about to start. They need a place too. */
+  let starting = 0;
+  const visitors = new Map<string, number>();
+  /** Which socket each call is using. After a reconnection, the old one no longer matters. */
+  const lines = new WeakMap<CourtCall, WebSocket>();
   const reconnects = new Map<string, NodeJS.Timeout>();
+  /** Rulings still being written, each with a way to file something if we have to stop. */
+  const unfinished = new Map<string, { done: Promise<unknown>; giveUp: () => Promise<unknown> }>();
+  const full = () => live.size + starting >= config.maxCalls;
   const salt = randomBytes(16);
   let day = "";
   let callsByNumber = new Map<string, number>();
@@ -83,7 +94,7 @@ export function createCourt(config: ServerConfig) {
   async function answer(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const params = Object.fromEntries(new URLSearchParams(await readBody(req)));
     if (!signed(req, [`https://${publicHost}/voice`], params)) return reply(res, 403, "text/plain", "Forbidden");
-    if (live.size >= config.maxCalls || overDailyLimit(params.From ?? "")) {
+    if (full() || overDailyLimit(params.From ?? "")) {
       return reply(res, 200, "text/xml", `<Response><Say>${escape(BUSY)}</Say><Hangup/></Response>`);
     }
     reply(
@@ -103,11 +114,12 @@ export function createCourt(config: ServerConfig) {
   });
 
   async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
-    const url = new URL(req.url ?? "/", "http://court");
+    const url = address(req);
+    if (!url) return reply(res, 400, "text/plain", "Bad request");
     if (req.method === "POST" && url.pathname === "/voice") return answer(req, res);
     if (req.method !== "GET") return reply(res, 405, "text/plain", "Method not allowed");
     if (url.pathname === "/") return reply(res, 200, "text/html", homePage(config.phone, practicePerDay > 0, publicHost));
-    if (practicePerDay > 0 && url.pathname === "/practice") return reply(res, 200, "text/html", practicePage(cleanThing(url.searchParams.get("sue") ?? ""), url.searchParams.has("appeal")));
+    if (practicePerDay > 0 && url.pathname === "/practice") return reply(res, 200, "text/html", practicePage(thingToShow(url.searchParams.get("sue") ?? ""), url.searchParams.has("appeal")));
     const file = findAsset(url.pathname);
     if (file) {
       const small = file.gzip && /\bgzip\b/.test(String(req.headers["accept-encoding"] ?? ""));
@@ -145,14 +157,18 @@ export function createCourt(config: ServerConfig) {
 
   const sockets = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 });
   http.on("upgrade", (req, socket, head) => {
-    const path = new URL(req.url ?? "/", "http://court").pathname;
-    if (path === "/practice" && practicePerDay > 0 && sameOrigin(req)) {
-      sockets.handleUpgrade(req, socket, head, (ws) => practise(ws, visitor(req), new URL(req.url ?? "/", "http://court").searchParams));
+    // Without this, somebody hanging up at the wrong moment would stop the whole court.
+    socket.on("error", () => socket.destroy());
+    const url = address(req);
+    const path = url?.pathname;
+    if (url && path === "/practice" && practicePerDay > 0 && sameOrigin(req)) {
+      sockets.handleUpgrade(req, socket, head, (ws) => practise(ws, visitor(req), url.searchParams));
       return;
     }
     const allowed =
       path === "/court" && signed(req, [`wss://${publicHost}/court`, `https://${publicHost}/court`], {});
     if (!allowed) {
+      socket.once("finish", () => socket.destroy());
       socket.end(`HTTP/1.1 ${path === "/court" ? "403 Forbidden" : "404 Not Found"}\r\nConnection: close\r\n\r\n`);
       return;
     }
@@ -161,11 +177,25 @@ export function createCourt(config: ServerConfig) {
 
   /** A trial in the browser, with the browser standing in for Twilio. */
   function practise(ws: WebSocket, from: string, asked: URLSearchParams): void {
-    const full =
-      live.size >= config.maxCalls ||
+    ws.on("error", (error) => console.warn("Practice socket error:", error.message));
+    const mine = visitors.get(from) ?? 0;
+    const refused =
+      full() ||
+      // Nobody may fill the court on their own.
+      mine >= Math.max(2, Math.ceil(config.maxCalls / 2)) ||
       overDailyLimit(`practice:${from}`, PRACTICE_PER_VISITOR) ||
       overDailyLimit("practice", practicePerDay);
-    if (full) return ws.close(1013, "The court is full right now. Please try again later.");
+    if (refused) return ws.close(1013, "The court is full right now. Please try again later.");
+
+    visitors.set(from, mine + 1);
+    // A phone that loses its signal says nothing, and would keep its place for a long time.
+    let there = true;
+    ws.on("pong", () => (there = true));
+    const pings = setInterval(() => {
+      if (!there) return ws.terminate();
+      there = false;
+      ws.ping();
+    }, PING_MS);
 
     const tell = (message: object) => {
       if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(message));
@@ -176,60 +206,65 @@ export function createCourt(config: ServerConfig) {
       // When a caller says something serious, the page stops performing too.
       if (trial && trial.trial.care !== calm) tell({ type: "calm", on: (calm = trial.trial.care) });
       tell(message.type === "config" ? { type: "speaker", role: ROLE_OF.get(message.language.voice) } : message);
+      if (message.type === "end") setTimeout(() => ws.close(1000), LINGER_MS).unref();
     };
     const sessionId = `practice-${randomBytes(12).toString("hex")}`;
     const started = begin(sessionId, "", send, (id) => tell({ type: "ruling", id }), asked.get("appeal") ?? "", cleanThing(asked.get("sue") ?? ""));
-    void started.then((call) => (trial = call), () => {});
+    void started.then((call) => {
+      trial = call;
+      if (call.trial.care) tell({ type: "calm", on: (calm = true) });
+    }, () => {});
     started.catch((error) => {
       console.error("Could not start practice:", error);
       ws.close(1011);
     });
     ws.on("message", (data) => {
-      let message: Inbound;
-      try {
-        message = JSON.parse(String(data));
-      } catch {
-        return;
-      }
-      if (typeof message?.voicePrompt === "string") message.voicePrompt = message.voicePrompt.slice(0, 600);
-      void started.then((call) => call.handle(message), () => {});
+      const message = understand(data);
+      if (!message) return;
+      if (message.voicePrompt) message.voicePrompt = message.voicePrompt.slice(0, 600);
+      started.then((call) => {
+        const honoured = !call.closing;
+        call.handle(message);
+        // Words may still be on their way. This tells the page which of them no longer count.
+        if (message.type === "interrupt") tell({ type: "interrupted", honoured });
+      }).catch(() => {});
     });
     ws.on("close", () => {
-      void started.then((call) => {
-        call.dispose();
-        live.delete(sessionId);
-      }, () => {});
+      clearInterval(pings);
+      const left = (visitors.get(from) ?? 1) - 1;
+      if (left) visitors.set(from, left);
+      else visitors.delete(from);
+      started.then((call) => call.dispose()).catch(() => {});
     });
-    ws.on("error", (error) => console.warn("Practice socket error:", error.message));
   }
 
   function connect(ws: WebSocket): void {
     let sessionId = "";
     let call: CourtCall | null = null;
+    let begun = false;
     const send = (message: Outbound) => {
       if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(message));
     };
 
     ws.on("message", (data) => {
-      let message: Inbound & { sessionId?: string; from?: string };
-      try {
-        message = JSON.parse(String(data));
-      } catch {
-        return;
-      }
+      const message = understand(data);
+      if (!message) return;
       if (message.type !== "setup") return call?.handle(message);
-      if (call || !message.sessionId) return;
+      if (begun || !message.sessionId) return;
+      begun = true;
       sessionId = message.sessionId;
       const existing = live.get(sessionId);
       if (existing && !existing.ended) {
         clearTimeout(reconnects.get(sessionId));
         reconnects.delete(sessionId);
         call = existing;
+        lines.set(call, ws);
         call.attach(send);
         return;
       }
       void begin(sessionId, message.from ?? "", send).then((started) => {
         call = started;
+        lines.set(call, ws);
         if (ws.readyState !== ws.OPEN) hangUp();
       }, (error) => {
         console.error("Could not start the call:", error);
@@ -238,12 +273,9 @@ export function createCourt(config: ServerConfig) {
     });
 
     const hangUp = (code?: number) => {
-      if (!call) return;
+      if (!call || lines.get(call) !== ws) return;
       const current = call;
-      const finish = () => {
-        current.dispose();
-        if (live.get(sessionId) === current) live.delete(sessionId);
-      };
+      const finish = () => current.dispose();
       const dropped = code !== undefined && [1001, 1006, 1011, 1012, 1013].includes(code);
       if (!dropped || current.ended) return finish();
       // Twilio may reconnect after a drop, so keep the trial open briefly.
@@ -257,10 +289,23 @@ export function createCourt(config: ServerConfig) {
     ws.on("error", (error) => console.warn("Socket error:", error.message));
   }
 
-  async function begin(sessionId: string, from: string, send: (message: Outbound) => void, onDecided?: (id: string) => void, appealId = "", suing = ""): Promise<CourtCall> {
+  /** Keeps a place for the trial from the moment it is asked for. */
+  async function begin(...details: Parameters<typeof prepare>): Promise<CourtCall> {
+    starting += 1;
+    try {
+      return await prepare(...details);
+    } finally {
+      starting -= 1;
+    }
+  }
+
+  async function prepare(sessionId: string, from: string, send: (message: Outbound) => void, onDecided?: (id: string) => void, appealId = "", suing = ""): Promise<CourtCall> {
     const key = memories?.key(from) ?? null;
     const [id, memory] = await Promise.all([store.reserve(), key ? memories!.get(key) : null]);
     let ruling: Promise<Ruling> | null = null;
+    let written = false;
+    let forgotten = false;
+    let filing: Promise<unknown> = Promise.resolve();
     const findCase = async (wanted: string) => {
       const stored = await store.latest(wanted);
       return stored && toAppeal(stored);
@@ -271,38 +316,52 @@ export function createCourt(config: ServerConfig) {
       findCase,
       brain: config.brain,
       farewell: onDecided ? BROWSER_FAREWELL : farewell(id, publicHost),
-      // Anything worrying in that box is answered like speech, not read back as a joke.
-      ...(onDecided && { opening: browserOpening(soundsSerious(suing) ? "" : suing), suing: appealing ? "" : suing }),
+      ...(onDecided && { opening: browserOpening(suing), suing: appealing ? "" : suing }),
       soundUrl: (sound) => `${onDecided ? "" : `https://${publicHost}`}/sounds/${sound}.wav`,
       onVerdict: (turns, appeal) => {
         onDecided?.(id);
-        ruling = config.judgeRuling(turns, appeal).catch((error) => {
+        const blank = sealed(turns, appeal);
+        ruling = config.judgeRuling(turns, appeal).then((card) => {
+          written = true;
+          // The card must agree with what everybody heard.
+          return { ...card, winner: spokenWinner(turns, appeal) ?? card.winner };
+        }).catch((error) => {
           console.error("Ruling failed:", error instanceof Error ? error.message : error);
-          return SEALED;
+          return blank;
         });
-        ruling
+        const done = ruling
           .then((card) => store.save(id, card, appeal))
-          .catch((error) => console.error("Could not save the ruling:", error));
+          .catch((error) => console.error("Could not save the ruling:", error))
+          .finally(() => unfinished.delete(id));
+        unfinished.set(id, { done, giveUp: () => store.save(id, blank, appeal) });
       },
       ...(memory && { memory }),
       ...(key && {
         onRemember: () => {
-          ruling
-            ?.then((card) => {
-              if (card === SEALED) return;
+          if (!ruling) return;
+          filing = ruling
+            .then((card) => {
+              if (!written || forgotten) return;
               const { title, winner, memory: greeting } = card;
-              return memories!.save(key, { greeting, title, winner, twist: call.trial.twist, visits: (memory?.visits ?? 0) + 1 });
+              return memories!.save(key, { greeting, title, winner, twist: call.trial.twist });
             })
             .catch((error) => console.error("Could not remember the caller:", error));
         },
         onForget: () => {
-          memories!.forget(key).catch((error) => console.error("Could not forget the caller:", error));
+          forgotten = true;
+          // Anything already on its way to the file has to land first.
+          filing.then(() => memories!.forget(key)).catch((error) => console.error("Could not forget the caller:", error));
         },
       }),
     });
     const dispose = call.dispose.bind(call);
+    let gone = false;
     call.dispose = () => {
+      if (gone) return;
+      gone = true;
       dispose();
+      // Whoever is next can have this place now, even if this socket stays open.
+      if (live.get(sessionId) === call) live.delete(sessionId);
       if (!ruling) store.discard(id).catch((error) => console.error("Could not discard a case:", error));
     };
     live.set(sessionId, call);
@@ -310,7 +369,42 @@ export function createCourt(config: ServerConfig) {
     return call;
   }
 
-  return { http, live };
+  /** Before the server stops: gives rulings a moment to be written, then files a plain card for the rest. */
+  async function settle(ms: number): Promise<void> {
+    const all = Promise.all([...unfinished.values()].map((one) => one.done));
+    await Promise.race([all, new Promise((resolve) => setTimeout(resolve, ms))]);
+    await Promise.all([...unfinished.values()].map((one) => one.giveUp().catch(() => {})));
+  }
+
+  return { http, live, settle };
+}
+
+/** Nothing worrying goes up in lights over the door. */
+function thingToShow(asked: string): string {
+  const thing = cleanThing(asked);
+  return soundsSerious(thing) ? "" : thing;
+}
+
+/** Null if the address makes no sense, which happens when strangers poke at a server. */
+function address(req: IncomingMessage): URL | null {
+  try {
+    return new URL(req.url ?? "/", "http://court");
+  } catch {
+    return null;
+  }
+}
+
+/** Anybody can send anything, so only fields of the right type get through. */
+function understand(data: unknown): (Inbound & { sessionId?: string; from?: string }) | null {
+  let message: unknown;
+  try {
+    message = JSON.parse(String(data));
+  } catch {
+    return null;
+  }
+  if (typeof message !== "object" || message === null || Array.isArray(message)) return null;
+  const wordy = ["type", "voicePrompt", "utteranceUntilInterrupt", "name", "digit", "description", "sessionId", "from"];
+  return Object.fromEntries(Object.entries(message).filter(([key, value]) => !wordy.includes(key) || typeof value === "string"));
 }
 
 /** Stops other websites from running trials on our AI allowance. */
@@ -323,8 +417,10 @@ function sameOrigin(req: IncomingMessage): boolean {
 }
 
 function visitor(req: IncomingMessage): string {
-  // The last address is the one our own host's proxy added.
-  return String(req.headers["x-forwarded-for"] ?? "").split(",").at(-1)!.trim() || req.socket.remoteAddress || "";
+  // Our host adds its own proxies to the end of the list, so the last one is shared by everybody.
+  // The first can be made up, but then the limit for the whole day still holds.
+  const first = String(req.headers["x-forwarded-for"] ?? "").split(",")[0]!.trim();
+  return String(req.headers["cf-connecting-ip"] ?? "") || first || req.socket.remoteAddress || "";
 }
 
 async function readBody(req: IncomingMessage): Promise<string> {
@@ -372,14 +468,6 @@ function main(): void {
       () => console.log("Rulings are kept in the database"),
       (error) => console.error("The database is not answering. Check its address and token:", error.message),
     );
-    // Hosts ask politely before they stop a server, which leaves time to hand over anything unsent.
-    process.once("SIGTERM", async () => {
-      const deadline = Date.now() + 20_000;
-      while (!(await Promise.all([vaults.rulings.flush(), vaults.memories.flush()])).every(Boolean) && Date.now() < deadline) {
-        await new Promise((resolve) => setTimeout(resolve, 1_000));
-      }
-      process.exit(0);
-    });
   } else if (production) {
     console.warn("UPSTASH_REDIS_REST_URL is not set, so rulings may be lost whenever this server restarts.");
   }
@@ -389,7 +477,7 @@ function main(): void {
   const purge = () => void Promise.all([store.purge(), memories?.purge()]).catch((error) => console.error("Could not clear old cases:", error));
   purge();
   setInterval(purge, 24 * 60 * 60 * 1000).unref();
-  createCourt({
+  const court = createCourt({
     publicHost: publicHost || `localhost:${port}`,
     phoneLine,
     practicePerDay,
@@ -401,7 +489,17 @@ function main(): void {
     judgeRuling: services.judgeRuling,
     store,
     memories,
-  }).http.listen(port, () => console.log(`Court is in session on port ${port}`));
+  });
+  court.http.listen(port, () => console.log(`Court is in session on port ${port}`));
+  // Hosts ask politely before they stop a server, which leaves time to file anything unfinished.
+  process.once("SIGTERM", async () => {
+    const deadline = Date.now() + 20_000;
+    await court.settle(12_000);
+    while (vaults && !(await Promise.all([vaults.rulings.flush(), vaults.memories.flush()])).every(Boolean) && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 1_000));
+    }
+    process.exit(0);
+  });
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) main();

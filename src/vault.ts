@@ -1,12 +1,15 @@
-import { mkdir, readFile, readdir, rename, stat, unlink, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, rename, stat, unlink, utimes, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 /** Somewhere to keep small pieces of text under a name. */
 export interface Vault {
   /** Throws if the vault cannot be reached, which is not the same as finding nothing. */
   get(key: string): Promise<string | null>;
-  /** With onlyIfNew, returns false when the name is already taken. */
-  set(key: string, value: string, onlyIfNew?: boolean): Promise<boolean>;
+  /**
+   * With onlyIfNew, returns false when the name is already taken.
+   * The time to keep it runs from `since`, or from now.
+   */
+  set(key: string, value: string, onlyIfNew?: boolean, since?: number): Promise<boolean>;
   delete(key: string): Promise<void>;
   /** Clears out anything too old to keep. */
   purge(now?: number): Promise<void>;
@@ -32,11 +35,12 @@ export class FileVault implements Vault {
     }
   }
 
-  async set(key: string, value: string, onlyIfNew = false): Promise<boolean> {
+  async set(key: string, value: string, onlyIfNew = false, since?: number): Promise<boolean> {
     await mkdir(this.#dir, { recursive: true });
     const path = this.#path(key);
     if (!onlyIfNew) {
       await writeFile(`${path}.tmp`, value);
+      if (since) await utimes(`${path}.tmp`, new Date(since), new Date(since));
       await rename(`${path}.tmp`, path);
       return true;
     }
@@ -91,7 +95,7 @@ export class RedisVault implements Vault {
   #db: Database;
   #prefix: string;
   /** Changes the database has not confirmed. Null means deleted. */
-  #waiting = new Map<string, { value: string | null }>();
+  #waiting = new Map<string, { value: string | null; since?: number }>();
   #sending = new Map<string, Promise<void>>();
   #timer: NodeJS.Timeout | undefined;
 
@@ -107,9 +111,9 @@ export class RedisVault implements Vault {
     return typeof result === "string" ? result : null;
   }
 
-  async set(key: string, value: string, onlyIfNew = false): Promise<boolean> {
+  async set(key: string, value: string, onlyIfNew = false, since?: number): Promise<boolean> {
     if (!onlyIfNew) {
-      await this.#change(key, value);
+      await this.#change(key, value, since);
       return true;
     }
     if (this.#waiting.has(key)) return false;
@@ -135,8 +139,8 @@ export class RedisVault implements Vault {
     return this.#waiting.size === 0;
   }
 
-  async #change(key: string, value: string | null): Promise<void> {
-    this.#waiting.set(key, { value });
+  async #change(key: string, value: string | null, since?: number): Promise<void> {
+    this.#waiting.set(key, { value, since });
     await this.#send(key);
   }
 
@@ -144,7 +148,8 @@ export class RedisVault implements Vault {
   #send(key: string): Promise<void> {
     const busy = this.#sending.get(key);
     if (busy) return busy;
-    const sending = this.#drain(key).finally(() => this.#sending.delete(key));
+    if (!this.#waiting.has(key)) return Promise.resolve();
+    const sending = this.#drain(key);
     this.#sending.set(key, sending);
     return sending;
   }
@@ -154,12 +159,15 @@ export class RedisVault implements Vault {
       try {
         await (change.value === null
           ? this.#command("DEL", this.#prefix + key)
-          : this.#command(...this.#setting(key, change.value)));
+          : this.#command(...this.#setting(key, change.value, change.since)));
       } catch (error) {
+        this.#sending.delete(key);
         return this.#postpone(error);
       }
       if (this.#waiting.get(key) === change) this.#waiting.delete(key);
     }
+    // Before anything else can run, or a change made just now would find nobody to send it.
+    this.#sending.delete(key);
   }
 
   #postpone(error: unknown): void {
@@ -174,8 +182,9 @@ export class RedisVault implements Vault {
     }, this.#db.retryMs ?? 10_000).unref();
   }
 
-  #setting(key: string, value: string): string[] {
-    return ["SET", this.#prefix + key, value, "EX", String(KEEP_MS / 1000)];
+  #setting(key: string, value: string, since = Date.now()): string[] {
+    const left = Math.max(1, Math.ceil((since + KEEP_MS - Date.now()) / 1000));
+    return ["SET", this.#prefix + key, value, "EX", String(Math.min(left, KEEP_MS / 1000))];
   }
 
   async #command(...command: string[]): Promise<unknown> {

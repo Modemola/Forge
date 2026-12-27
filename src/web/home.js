@@ -79,8 +79,7 @@ input?.addEventListener("input", () => {
     const said = input.value.trim();
     if (said.length < 3) return;
     const kind = detect(said) ?? "box";
-    if (actor.dataset.said === kind && kind !== "box") return;
-    actor.dataset.said = kind;
+    if (actor.dataset.kind === kind && kind !== "box") return;
     show(kind, "Defendant", "You want to sue me? On what grounds?", kind === "box" ? nameOf(`sue ${said}`) : "");
   }, 380);
 });

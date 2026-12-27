@@ -4,7 +4,7 @@ import {
 import type { Brain, Segment, Turn } from "./brain.ts";
 import { VOICES, type Role } from "./cast.ts";
 import {
-  ABANDONED, ASK_TO_REMEMBER, CARE_CHECK, CUT_SHORT_VERDICT, FORGOTTEN, GENTLE_STALLING, LOST_THREAD, MISTRIAL, NOT_REMEMBERED, NUDGES, OPENING, REMEMBERED, STALLING, TROUBLE,
+  ABANDONED, ASK_TO_REMEMBER, CARE_CHECK, CUT_SHORT_VERDICT, FORGOTTEN, FORGOTTEN_AT_THE_END, GENTLE_STALLING, LOST_THREAD, MISTRIAL, NOT_REMEMBERED, NUDGES, OPENING, REMEMBERED, STALLING, TROUBLE,
   agrees, asksToBeForgotten, direction, isTender, soundsSerious, welcomeBack, type Line,
 } from "./script.ts";
 import { StageParser, type Reaction } from "./stage-parser.ts";
@@ -72,6 +72,14 @@ type Timing = {
 /** How often the judge starts out on the caller's side. Left alone, the writer nearly always finds against them. */
 const FRIENDLY = 0.5;
 
+/** A trial needs about ten statements. More than this is somebody using up the AI allowance. */
+const MAX_STATEMENTS = 60;
+/** People in distress get far longer, and after that they still get an answer. */
+const MAX_CARE_STATEMENTS = 200;
+const MAX_STATEMENT_CHARS = 1_500;
+/** At one check every half a minute, this is about a quarter of an hour without a word. */
+const MAX_CARE_SILENCES = 30;
+
 const TIMING: Timing = {
   msPerChar: 65,
   silenceMs: 9_000,
@@ -106,6 +114,10 @@ export class CourtCall {
   #asking = false;
   #cared = false;
   #forgotten = false;
+  /** They asked during the verdict, so they still have to be told. */
+  #confirmForgotten = false;
+  #statements = 0;
+  #careSilences = 0;
   #stalls = Math.floor(Math.random() * STALLING.length);
   /** What the gallery did last. Laughter every time sounds canned. */
   #lastReaction: Reaction | null = null;
@@ -139,6 +151,11 @@ export class CourtCall {
     }, this.#timing.maxCallMs);
   }
 
+  /** True once the verdict has begun. From then on nobody can interrupt. */
+  get closing(): boolean {
+    return this.#closing;
+  }
+
   get ended(): boolean {
     return this.#ended;
   }
@@ -150,6 +167,13 @@ export class CourtCall {
 
   open(appeal?: Appeal): void {
     if (appeal) return this.#openAppeal(appeal);
+    // Something worrying in the box on the web page counts as having been said.
+    if (soundsSerious(this.#suing)) {
+      const said = this.#suing;
+      this.#suing = "";
+      this.#pauseComedy(said);
+      return;
+    }
     this.#play("order");
     this.#say(this.#options.memory ? welcomeBack(this.#options.memory) : (this.#options.opening ?? OPENING));
     this.#listen();
@@ -157,6 +181,7 @@ export class CourtCall {
 
   #openAppeal(appeal: Appeal): void {
     this.#appeal = appeal;
+    this.#suing = "";
     this.#docket = "closed";
     this.trial = new Trial(Date.now(), undefined, this.#options.lean ?? (Math.random() < FRIENDLY ? "plaintiff" : "defendant"), true);
     this.#play("gavel");
@@ -182,7 +207,11 @@ export class CourtCall {
     }
     this.#docket = "searching";
     void findCase(id).catch(() => null).then((appeal) => {
-      if (this.#ended) return;
+      // Much can happen while we look. A serious moment must never end in a gavel.
+      if (this.#ended || this.#closing || this.trial.care) {
+        this.#docket = "closed";
+        return;
+      }
       if (appeal) return this.#openAppeal(appeal);
       this.#docket = "asked";
       this.#say(NO_SUCH_CASE);
@@ -193,6 +222,7 @@ export class CourtCall {
 
   /** Six keys on the phone's keypad are a case number. */
   #pressed(digit: string): void {
+    if (digit === "*" || digit === "#") this.#keys = "";
     if (!/^\d$/.test(digit) || this.turns.length || this.#appeal) return;
     this.#keys += digit;
     this.#listen();
@@ -212,7 +242,8 @@ export class CourtCall {
     if (this.#ended) return;
     switch (message.type) {
       case "prompt":
-        if (message.last !== false && message.voicePrompt?.trim()) void this.#respond(message.voicePrompt.trim());
+        if (message.last === false) this.#stillTalking();
+        else if (message.voicePrompt?.trim()) void this.#respond(message.voicePrompt.trim());
         break;
       case "interrupt":
         this.#interrupted(message.utteranceUntilInterrupt ?? "");
@@ -244,15 +275,30 @@ export class CourtCall {
       if (!soundsSerious(said)) return this.#remember(agrees(said));
       this.#closing = false;
     }
-    if (this.#closing) return;
+    const forget = Boolean(this.#options.onForget) && asksToBeForgotten(said);
+    if (this.#closing) {
+      if (forget && !this.#forgotten) {
+        this.#forgotten = true;
+        this.#options.onForget!();
+        if (this.#generation) this.#confirmForgotten = true;
+        else this.#close(FORGOTTEN_AT_THE_END);
+        return;
+      }
+      // Even a verdict stops for this.
+      if (this.trial.care || !soundsSerious(said)) return;
+      this.#closing = false;
+    }
     this.#stopWaiting();
     this.#nudges = 0;
+    this.#careSilences = 0;
+    this.#statements += 1;
+    if (!this.trial.care && this.#statements > MAX_STATEMENTS && !soundsSerious(said)) return this.#close(MISTRIAL);
 
-    if (this.#options.onForget && asksToBeForgotten(said)) {
+    if (forget) {
       this.#generation?.abort();
       this.#generation = null;
       this.#forgotten = true;
-      this.#options.onForget();
+      this.#options.onForget!();
       this.#say(FORGOTTEN);
       return this.#listen();
     }
@@ -267,16 +313,16 @@ export class CourtCall {
     }
 
     if (!this.trial.care && soundsSerious(said)) {
-      this.trial.care = true;
-      this.#cared = true;
-      const turn: Turn = { caller: said, cue: direction(this.trial, "testimony", null), spoken: [] };
-      this.turns.push(turn);
-      this.#say(CARE_CHECK, turn);
-      this.#listen();
-      return;
+      return this.#pauseComedy(said);
     }
 
-    if (this.#atTheDocket(said)) return;
+    if (this.trial.care && this.#statements > MAX_CARE_STATEMENTS) {
+      this.#say(CARE_FALLBACK);
+      return this.#listen();
+    }
+
+    if (!this.trial.care && this.#atTheDocket(said)) return;
+    said = said.slice(-MAX_STATEMENT_CHARS);
 
     if (this.#suing) {
       said = `I'm suing ${this.#suing}. ${said}`;
@@ -310,8 +356,27 @@ export class CourtCall {
     this.#listen();
   }
 
+  #pauseComedy(said: string): void {
+    this.trial.care = true;
+    this.#cared = true;
+    const turn: Turn = { caller: said, cue: direction(this.trial, "testimony", null), spoken: [] };
+    this.turns.push(turn);
+    this.#say(CARE_CHECK, turn);
+    this.#listen();
+  }
+
+  /** They have started an answer and not finished it, so this is not silence. */
+  #stillTalking(): void {
+    if (!this.#waiting) return;
+    if (this.#asking) return this.#awaitAnswer();
+    this.#nudges = 0;
+    this.#careSilences = 0;
+    this.#listen();
+  }
+
   #afterVerdict(): void {
-    const { memory, onRemember, farewell = [] } = this.#options;
+    const { memory, onRemember } = this.#options;
+    const farewell = [...(this.#confirmForgotten ? FORGOTTEN_AT_THE_END : []), ...(this.#options.farewell ?? [])];
     // Nothing is kept from a call that turned serious.
     if (!onRemember || this.#cared || this.#forgotten) return this.#close(farewell);
     if (memory) {
@@ -321,6 +386,10 @@ export class CourtCall {
     this.#interruptible = true;
     this.#say(ASK_TO_REMEMBER);
     this.#asking = true;
+    this.#awaitAnswer();
+  }
+
+  #awaitAnswer(): void {
     this.#whenQuiet(() => {
       this.#waiting = setTimeout(() => {
         this.#asking = false;
@@ -345,7 +414,8 @@ export class CourtCall {
     this.#lastReaction = null;
     let timedOut = false;
 
-    const firstWord = setTimeout(() => {
+    // Started again by every piece that arrives, so a writer that stops half-way is noticed too.
+    const quiet = setTimeout(() => {
       timedOut = true;
       generation.abort();
     }, this.#timing.firstWordMs);
@@ -360,11 +430,9 @@ export class CourtCall {
             this.#play("papers");
           }, this.#timing.stallMs),
         ];
-    const spoken = () => {
-      clearTimeout(firstWord);
-      cover.forEach(clearTimeout);
-    };
+    const spoken = () => cover.forEach(clearTimeout);
     generation.signal.addEventListener("abort", spoken);
+    let broke = false;
 
     const play = (events: ReturnType<StageParser["push"]>) => {
       for (const event of events) {
@@ -407,22 +475,27 @@ export class CourtCall {
       const scene = { turns: this.turns, phase, care: this.trial.care };
       for await (const chunk of this.#options.brain.perform(scene, generation.signal)) {
         if (generation.signal.aborted) break;
+        quiet.refresh();
         play(parser.push(chunk));
       }
       if (!generation.signal.aborted) play(parser.flush());
     } catch (error) {
       if (!generation.signal.aborted) {
         console.error("Brain failed:", error instanceof Error ? error.message : error);
-        this.#finishReply();
-        // A verdict that broke off part-way still ends the case.
-        if (!this.#closing) return "failed";
-        this.#say(CUT_SHORT_VERDICT, turn);
-        return "done";
+        broke = true;
       }
     } finally {
+      clearTimeout(quiet);
       spoken();
     }
-    if (generation.signal.aborted) return timedOut ? "failed" : "superseded";
+    if (generation.signal.aborted && !timedOut) return "superseded";
+    if (broke || timedOut) {
+      this.#finishReply();
+      // A verdict that broke off part-way still ends the case.
+      if (!this.#closing) return "failed";
+      this.#say(CUT_SHORT_VERDICT, turn);
+      return "done";
+    }
     this.#finishReply();
     return started ? "done" : "failed";
   }
@@ -574,7 +647,8 @@ export class CourtCall {
 
   #silence(): void {
     if (this.trial.care) {
-      // Never hang up on someone who may be in distress.
+      // Never hang up on someone who may be in distress. After this long, nobody is there.
+      if (++this.#careSilences > MAX_CARE_SILENCES) return this.#close(CARE_GOODBYE);
       this.#say(CARE_WAITING);
       return this.#listen();
     }
@@ -602,6 +676,10 @@ function outcome(spoken: Segment[]): Reaction | null {
 const REACTION_SOUNDS: Record<Reaction, Sound> = { LAUGH: "laugh", GASP: "gasp", CHEER: "cheer", GROAN: "groan" };
 
 const CARE_WAITING: Line[] = [{ role: "CLERK", text: "I'm still here. Take your time." }];
+
+const CARE_GOODBYE: Line[] = [
+  { role: "CLERK", text: "I haven't heard you for a while, so I'm going to let you go. If you need somebody, you can find a free helpline for your country at find a helpline dot com. Take care of yourself." },
+];
 
 const CARE_FALLBACK: Line[] = [
   {

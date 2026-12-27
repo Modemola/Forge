@@ -66,9 +66,11 @@ export function transcript(turns: Turn[], appeal?: Appeal): string {
   const heading = appeal
     ? `This was an appeal against the ruling in "${appeal.title}", which the ${appeal.winner} had won. COUNSEL spoke for ${clientOf(appeal)}. "Winner" still means the plaintiff who first sued, or the defendant, ${appeal.thing}.\n`
     : "";
-  return heading + turns
+  const lines = turns
     .flatMap((turn) => [`${caller}: ${turn.caller}`, ...turn.spoken.map((s) => `${s.role}: ${s.text}`)])
     .join("\n");
+  // Without angle brackets, nobody can close the tag that holds their words.
+  return heading + lines.replace(/[<>]/g, " ");
 }
 
 export function parseRuling(json: string): Ruling {
@@ -107,12 +109,40 @@ export const SEALED: Ruling = {
   memory: "You again.",
 };
 
+/** Who won, according to what the judge said out loud. Null if that is not clear. */
+export function spokenWinner(turns: Turn[], appeal?: Appeal): Ruling["winner"] | null {
+  const said = (turns.at(-1)?.spoken ?? []).filter((s) => s.role === "JUDGE").map((s) => s.text).join(" ");
+  if (appeal) {
+    if (/\bI (hereby )?overturn\b/i.test(said)) return appeal.winner === "plaintiff" ? "defendant" : "plaintiff";
+    return /\bruling stands\b/i.test(said) ? appeal.winner : null;
+  }
+  const found = /\bI find for (the plaintiff|you)?/i.exec(said);
+  if (found) return found[1] ? "plaintiff" : "defendant";
+  const guilt = /\bI find\b[^.!?]*?\b(not )?guilty\b/i.exec(said);
+  return guilt ? (guilt[1] ? "defendant" : "plaintiff") : null;
+}
+
+/** The card for a trial that nobody could write up. */
+export function sealed(turns: Turn[], appeal?: Appeal): Ruling {
+  const winner = spokenWinner(turns, appeal) ?? appeal?.winner ?? SEALED.winner;
+  if (winner === SEALED.winner && !appeal) return SEALED;
+  return {
+    ...SEALED,
+    winner,
+    reason: "The court reporter lost her notes, so the judge's word will have to do.",
+    ...(winner === "defendant" && { sentence: "The plaintiff must think about what they have done." }),
+  };
+}
+
 /** Stores ruling cards only. Transcripts and phone numbers are never stored. */
 export class RulingStore {
   #vault: Vault;
 
-  constructor(vault: Vault = new FileVault(process.env.DATA_DIR || "data/rulings")) {
+  #retryMs: number;
+
+  constructor(vault: Vault = new FileVault(process.env.DATA_DIR || "data/rulings"), retryMs = 20_000) {
     this.#vault = vault;
+    this.#retryMs = retryMs;
   }
 
   static validId(id: string): boolean {
@@ -134,8 +164,19 @@ export class RulingStore {
     const same = { ...ruling, title: appeal.title, thing: appeal.thing };
     const overturned = ruling.winner !== appeal.winner;
     await this.#write({ ...ready, ruling: same, appealOf: appeal.id, overturned, round: appeal.round });
-    const earlier = await this.get(appeal.id);
-    if (earlier && !earlier.appealedBy) await this.#write({ ...earlier, appealedBy: id });
+    await this.#link(appeal.id, id);
+  }
+
+  /** Points the old card at the new one. If the old one cannot be reached now, tries again later. */
+  async #link(from: string, to: string, tries = 30): Promise<void> {
+    try {
+      const earlier = await this.get(from);
+      // The old card still leaves on its own date.
+      if (earlier && !earlier.appealedBy) await this.#vault.set(from, JSON.stringify({ ...earlier, appealedBy: to }), false, Date.parse(earlier.date));
+    } catch (error) {
+      if (tries <= 1) throw error;
+      setTimeout(() => void this.#link(from, to, tries - 1).catch(() => {}), this.#retryMs).unref();
+    }
   }
 
   /** The ruling that stands now, after any appeals. */

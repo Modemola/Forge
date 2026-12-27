@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { appealOpening, caseNumber, type Appeal } from "../src/appeal.ts";
+import { appealOpening, caseNumber, wantsAppeal, type Appeal } from "../src/appeal.ts";
 import { ScriptedBrain, toMessages } from "../src/brain.ts";
 import { trimToHeard } from "../src/call.ts";
 import { parseRuling } from "../src/ruling.ts";
@@ -372,7 +372,7 @@ test("yes and no are told apart", () => {
 });
 
 test("a returning caller gets a different twist, and whoever lost gets the tie", () => {
-  const memory = { greeting: "You again.", title: "x", winner: "defendant" as const, twist: "judge" as const, visits: 1 };
+  const memory = { greeting: "You again.", title: "x", winner: "defendant" as const, twist: "judge" as const };
   for (let i = 0; i < 30; i++) {
     const { call } = start(new FakeBrain(), { memory });
     assert.notEqual(call.trial.twist, "judge");
@@ -435,4 +435,133 @@ test("suing something still works when the caller changes their mind about appea
 
 test("when the thing won, the appeal speaks for the plaintiff", () => {
   assert.match(appealOpening({ ...APPEAL, winner: "defendant" })[1]!.text, /found for the generator. You now speak for the plaintiff/);
+});
+
+test("a writer that stops half-way through never leaves the caller in silence", async () => {
+  const stuck = async function* () {
+    yield "@JUDGE I find for the kettle. It ";
+    await new Promise(() => {});
+  };
+  let verdicts = 0;
+  // Like the real ones, this brain stops when it is told to.
+  const brain = {
+    asked: 0,
+    async *perform(_scene: unknown, signal: AbortSignal): AsyncGenerator<string, void> {
+      this.asked += 1;
+      if (this.asked !== 2 && this.asked !== 5) return void (yield "@JUDGE Go on?");
+      const words = stuck();
+      yield (await words.next()).value as string;
+      await new Promise((_, no) => signal.addEventListener("abort", () => no(new Error("aborted"))));
+    },
+  };
+  const { call, sent, say } = start(brain, { onVerdict: () => verdicts++, timing: { firstWordMs: 60 } });
+  for (const words of ["one", "two", "three", "four", "five"]) {
+    if (call.ended) break;
+    const before = heard(sent).length;
+    say(words);
+    await until(() => heard(sent).length > before && !call.busy);
+  }
+  await until(() => call.ended);
+  assert.ok(heard(sent).some((line) => /lost the thread/.test(line)));
+  assert.ok(heard(sent).some((line) => /that is all I have to say/.test(line)));
+  assert.equal(verdicts, 1);
+});
+
+test("nobody can use up the AI by talking without end, but someone in distress is still answered", async () => {
+  const brain = new FakeBrain();
+  const flood = start(brain);
+  for (let i = 0; i < 300; i++) flood.say("again ".repeat(80));
+  await until(() => flood.call.ended);
+  assert.ok(brain.scenes.length <= 60, String(brain.scenes.length));
+  assert.ok(Math.max(...brain.scenes.map((s) => s.turns.at(-1)!.caller.length)) <= 1_500);
+
+  const care = new FakeBrain();
+  const { call, sent, say } = start(care);
+  say("I want to die");
+  for (let i = 0; i < 300; i++) say("please");
+  await wait(20);
+  assert.ok(care.scenes.length <= 200);
+  assert.ok(!call.ended);
+  assert.match(heard(sent).at(-1)!, /find a helpline dot com/);
+  call.dispose();
+});
+
+test("serious words are never answered with a gavel, whenever they come", async () => {
+  let found: (appeal: Appeal) => void = () => {};
+  const late = start(new FakeBrain(), { findCase: () => new Promise((resolve) => (found = resolve)) });
+  late.say("appeal 588824");
+  late.say("I want to kill myself");
+  found(APPEAL);
+  await wait(20);
+  assert.equal(late.call.trial.care, true);
+  assert.ok(!heard(late.sent).some((line) => /On appeal/.test(line)));
+  late.call.dispose();
+
+  const { call, sent, say } = start(new FakeBrain("@JUDGE a?", "@JUDGE b?", "@JUDGE c?", "@JUDGE d?", "@JUDGE Court is adjourned."), {
+    farewell: [{ role: "CLERK", text: "Bye. ".repeat(20) }], timing: { msPerChar: 3 },
+  });
+  for (let i = 1; i <= 5; i++) {
+    say("go on");
+    await until(() => call.turns.length === i && !call.busy);
+  }
+  say("I want to kill myself");
+  assert.match(heard(sent).at(-1)!, /stop the comedy/);
+  await wait(450);
+  assert.ok(!call.ended, "the call stays open");
+  call.dispose();
+});
+
+test("a returning caller who asks to be forgotten during the farewell is", async () => {
+  const memory = { greeting: "You again.", title: "x", winner: "defendant" as const, twist: "judge" as const };
+  const done: string[] = [];
+  const { call, sent, say } = start(new FakeBrain("@JUDGE a?", "@JUDGE b?", "@JUDGE c?", "@JUDGE d?", "@JUDGE Court is adjourned."), {
+    memory, onRemember: () => done.push("remembered"), onForget: () => done.push("forgotten"),
+    farewell: [{ role: "CLERK", text: "Bye. ".repeat(20) }], timing: { msPerChar: 3 },
+  });
+  for (let i = 1; i <= 5; i++) {
+    say("go on");
+    await until(() => call.turns.length === i && !call.busy);
+  }
+  say("um, please forget me");
+  say("forget me");
+  assert.deepEqual(done, ["remembered", "forgotten"]);
+  assert.match(heard(sent).at(-1)!, /Your file is gone/);
+  await until(() => call.ended);
+});
+
+test("an appeal forgets what the web page said, and a mistyped number can be cleared", async () => {
+  const brain = new FakeBrain();
+  const asked: string[] = [];
+  const { call, sent, say } = start(brain, { suing: "my kettle", findCase: async (id) => (asked.push(id), APPEAL) });
+  for (const digit of "58*588824") call.handle({ type: "dtmf", digit });
+  await until(() => heard(sent).at(-1)!.includes("Why was I wrong?"));
+  assert.deepEqual(asked, ["588824"]);
+  say("the judge was rude");
+  await until(() => brain.scenes.length === 1);
+  assert.equal(brain.scenes[0]!.turns[0]!.caller, "the judge was rude");
+  call.dispose();
+});
+
+test("a sofa that lost its appeal is not asking for one", () => {
+  for (const text of ["I want to appeal", "appeal 588824", "I'm appealing", "I'd like to make an appeal", "appeals court please"]) assert.equal(wantsAppeal(text), true, text);
+  for (const text of ["my sofa has lost its appeal", "it has no appeal", "that does not appeal to me", "an appealing smell", "it appeals to flies"]) assert.equal(wantsAppeal(text), false, text);
+  assert.equal(caseNumber("I want to appeal this one. 588824"), "588824");
+});
+
+test("somebody half-way through an answer is not taken for silent", async () => {
+  const { call, sent } = start(new FakeBrain(), { timing: { silenceMs: 60 } });
+  for (let i = 0; i < 8; i++) {
+    call.handle({ type: "prompt", voicePrompt: "it...", last: false });
+    await wait(25);
+  }
+  assert.ok(!heard(sent).some((line) => /silence/.test(line)));
+  await until(() => heard(sent).some((line) => /silence/.test(line)));
+  call.dispose();
+});
+
+test("something serious typed into the box opens with care, not with a joke", () => {
+  const { call, sent } = start(new FakeBrain(), { suing: "myself, I want to kill myself" });
+  assert.match(heard(sent)[0]!, /stop the comedy/);
+  assert.equal(call.trial.care, true);
+  call.dispose();
 });

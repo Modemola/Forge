@@ -74,47 +74,48 @@ async function request(provider: Provider, body: object, signal: AbortSignal): P
 
 export class ProviderBrain implements Brain {
   #provider: Provider;
-  #firstWordMs: number;
+  #quietMs: number;
 
-  constructor(provider: Provider, firstWordMs = 8_000) {
+  constructor(provider: Provider, quietMs = 8_000) {
     this.#provider = provider;
-    this.#firstWordMs = firstWordMs;
+    this.#quietMs = quietMs;
   }
 
   async *perform(scene: Scene, signal: AbortSignal): AsyncIterable<string> {
     const slow = new AbortController();
     const timer = setTimeout(
-      () => slow.abort(new Error(`${this.#provider.model} took too long to start`)),
-      this.#firstWordMs,
+      () => slow.abort(new Error(`${this.#provider.model} went quiet for too long`)),
+      this.#quietMs,
     );
     try {
-      yield* this.#stream(scene, AbortSignal.any([signal, slow.signal]), () => clearTimeout(timer));
+      yield* this.#stream(scene, AbortSignal.any([signal, slow.signal]), () => timer.refresh());
     } finally {
       clearTimeout(timer);
     }
   }
 
-  async *#stream(scene: Scene, signal: AbortSignal, onFirstWord: () => void): AsyncIterable<string> {
+  async *#stream(scene: Scene, signal: AbortSignal, onWord: () => void): AsyncIterable<string> {
     const response = await request(this.#provider, { stream: true, messages: toChat(scene.turns) }, signal);
     const decoder = new TextDecoder();
     let buffer = "";
     let spoke = false;
     let finish: string | undefined;
-    for await (const bytes of response.body!) {
+    reading: for await (const bytes of response.body!) {
       buffer += decoder.decode(bytes, { stream: true });
       const lines = buffer.split("\n");
       buffer = lines.pop()!;
       for (const line of lines) {
         if (!line.startsWith("data:")) continue;
         const data = line.slice(5).trim();
-        if (data === "[DONE]") break;
+        // Some services leave the connection open after this.
+        if (data === "[DONE]") break reading;
         const event = JSON.parse(data);
         if (event.error) throw new Error(`${this.#provider.model}: ${event.error.message}`);
         const choice = event.choices?.[0];
         finish = choice?.finish_reason ?? finish;
         const text = choice?.delta?.content;
         if (text) {
-          if (!spoke) onFirstWord();
+          onWord();
           spoke = true;
           yield text;
         }
@@ -212,7 +213,7 @@ export async function writeFreeRuling(turns: Turn[], providers: Provider[], paus
           response_format: { type: "json_schema", json_schema: { name: "ruling", strict: true, schema: SCHEMA } },
           messages: [
             { role: "system", content: `${RULING_PROMPT}\n\nReply with one JSON object with these string fields:\n${RULING_FIELDS}` },
-            { role: "user", content: `<transcript>\n${transcript(turns, appeal).replace(/[<>]/g, " ")}\n</transcript>` },
+            { role: "user", content: `<transcript>\n${transcript(turns, appeal)}\n</transcript>` },
           ],
         },
         AbortSignal.timeout(12_000),
