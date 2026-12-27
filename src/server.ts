@@ -1,9 +1,9 @@
 import { createHmac, randomBytes } from "node:crypto";
-import { readFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { pathToFileURL } from "node:url";
 import twilio from "twilio";
 import { WebSocketServer, type WebSocket } from "ws";
+import { asset, findAsset } from "./assets.ts";
 import { spokenDigits, toAppeal, type Appeal } from "./appeal.ts";
 import type { Brain, Turn } from "./brain.ts";
 import { CourtCall, type Inbound, type Outbound } from "./call.ts";
@@ -35,8 +35,6 @@ export type ServerConfig = {
 };
 
 const RECONNECT_MS = 20_000;
-const QUOTE_SCRIPT = readFileSync(new URL("./quote.client.js", import.meta.url));
-const PRACTICE_SCRIPT = readFileSync(new URL("./practice.client.js", import.meta.url));
 const PRACTICE_PER_VISITOR = 15;
 const ROLE_OF = new Map(Object.entries(VOICES).map(([role, voice]) => [voice, role as Role]));
 
@@ -103,10 +101,22 @@ export function createCourt(config: ServerConfig) {
     const url = new URL(req.url ?? "/", "http://court");
     if (req.method === "POST" && url.pathname === "/voice") return answer(req, res);
     if (req.method !== "GET") return reply(res, 405, "text/plain", "Method not allowed");
-    if (url.pathname === "/") return reply(res, 200, "text/html", homePage(config.phone, practicePerDay > 0));
+    if (url.pathname === "/") return reply(res, 200, "text/html", homePage(config.phone, practicePerDay > 0, publicHost));
     if (practicePerDay > 0 && url.pathname === "/practice") return reply(res, 200, "text/html", practicePage());
-    if (url.pathname === "/quote.js") return reply(res, 200, "text/javascript", String(QUOTE_SCRIPT));
-    if (practicePerDay > 0 && url.pathname === "/practice.js") return reply(res, 200, "text/javascript", String(PRACTICE_SCRIPT));
+    const file = findAsset(url.pathname);
+    if (file) {
+      const small = file.gzip && /\bgzip\b/.test(String(req.headers["accept-encoding"] ?? ""));
+      res.writeHead(200, {
+        "content-type": file.type,
+        // An old address still works after an update, but only the current one may be kept.
+        "cache-control": url.pathname.startsWith(asset("")) ? "public, max-age=31536000, immutable" : "no-cache",
+        "x-content-type-options": "nosniff",
+        vary: "accept-encoding",
+        ...(small && { "content-encoding": "gzip" }),
+      });
+      res.end(small ? file.gzip : file.body);
+      return;
+    }
     if (url.pathname === "/health") return reply(res, 200, "text/plain", "ok");
     const sound = /^\/sounds\/(\w+)\.wav$/.exec(url.pathname)?.[1];
     if (sound && Object.hasOwn(SOUNDS, sound)) {
@@ -122,7 +132,7 @@ export function createCourt(config: ServerConfig) {
       });
       if (stored === "closed") return reply(res, 503, "text/html", closedPage());
       return stored
-        ? reply(res, 200, "text/html", rulingPage(stored, config.phone, practicePerDay > 0))
+        ? reply(res, 200, "text/html", rulingPage(stored, config.phone, practicePerDay > 0, publicHost))
         : reply(res, 404, "text/html", missingPage());
     }
     reply(res, 404, "text/html", missingPage());
@@ -155,10 +165,16 @@ export function createCourt(config: ServerConfig) {
     const tell = (message: object) => {
       if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(message));
     };
-    const send = (message: Outbound) =>
+    let trial: CourtCall | null = null;
+    let calm = false;
+    const send = (message: Outbound) => {
+      // When a caller says something serious, the page stops performing too.
+      if (trial && trial.trial.care !== calm) tell({ type: "calm", on: (calm = trial.trial.care) });
       tell(message.type === "config" ? { type: "speaker", role: ROLE_OF.get(message.language.voice) } : message);
+    };
     const sessionId = `practice-${randomBytes(12).toString("hex")}`;
     const started = begin(sessionId, "", send, (id) => tell({ type: "ruling", id }), appealId);
+    void started.then((call) => (trial = call), () => {});
     started.catch((error) => {
       console.error("Could not start practice:", error);
       ws.close(1011);

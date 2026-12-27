@@ -49,6 +49,10 @@ To put it online for free, create a Blueprint on [Render](https://render.com) fr
 3. Run `npm start` on a host with HTTPS. A `Dockerfile` is included.
 4. Set the number's incoming call webhook to `https://YOUR_HOST/voice` (POST).
 
+## The courtroom on screen
+
+`src/web/` holds the browser version, with no framework and no build step. `cast.js` draws every character in code and picks one from what the caller says. `stage.js` moves the camera, faces and gavel, using only transforms and opacity so that cheap phones keep up. Stage directions such as `[sighs]` change the speaker's face. When a caller says something serious, the room dims and the jokes stop there too. The fonts are Bowlby One and Rubik (SIL Open Font License, see `src/web/FONTS-LICENSE.txt`).
+
 ## Privacy
 
 Transcripts are held in memory during a call and sent to the AI service you configure to write the lines and the ruling card. Free tiers may use what they receive to improve their products, so check the terms. The server saves only the ruling card, for 60 days, and never saves phone numbers. If a caller says yes to being remembered, it also keeps one joke, the case title and who won, for 60 days, under a keyed hash of their number. Saying "forget me" on any call deletes it. Nothing is remembered from a call that turned serious. Anyone who has a case number can open its ruling.

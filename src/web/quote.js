@@ -7,6 +7,7 @@
 
   const PIDGIN = /\b(dey|dem|wey|abeg|una|wetin|sef|no fit|na|don)\b/i;
   let turn = 0;
+  const say = (on) => document.dispatchEvent(new CustomEvent("speaking", { detail: on }));
 
   function voiceFor(quote, judge) {
     const english = synth.getVoices().filter((v) => /^en/i.test(v.lang));
@@ -36,12 +37,12 @@
         speech.lang = speech.voice?.lang ?? "en";
         speech.pitch = judge ? 0.7 : 1.25;
         speech.rate = 0.95;
-        speech.onstart = () => mine === turn && (button.textContent = "Speaking...");
-        speech.onend = () => mine === turn && (button.textContent = "Hear it again");
+        speech.onstart = () => mine === turn && (button.textContent = "Speaking...", say(true));
+        speech.onend = () => mine === turn && (button.textContent = "Hear it again", say(false));
         speech.onerror = () => mine === turn && (button.textContent = "No voice here. Try another browser");
         synth.speak(speech);
         // Some browsers never say that they finished, or never start.
-        setTimeout(() => mine === turn && !/again|another/.test(button.textContent) && (button.textContent = "Hear it again"), 4000 + quote.length * 130);
+        setTimeout(() => mine === turn && !/again|another/.test(button.textContent) && (button.textContent = "Hear it again", say(false)), 4000 + quote.length * 130);
       };
       const bang = new Audio(gavel);
       bang.onended = bang.onerror = speak;

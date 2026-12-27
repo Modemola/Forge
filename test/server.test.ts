@@ -241,7 +241,31 @@ test("a ruling card can say its best line, without stage directions or stray mar
   const page = await (await fetch(`http://localhost:${port}/ruling?id=${id}`)).text();
   assert.match(page, /data-quote="I am &#34;fine&#34; &#60;b&#62;"/);
   assert.doesNotMatch(page, /sighs/);
-  const script = await fetch(`http://localhost:${port}/quote.js`);
+  const address = /src="(\/assets\/\w+\/quote\.js)"/.exec(page)![1]!;
+  const script = await fetch(`http://localhost:${port}${address}`);
   assert.match(script.headers.get("content-type") ?? "", /javascript/);
+  assert.match(script.headers.get("cache-control") ?? "", /immutable/);
   assert.match(await script.text(), /data-quote/);
+});
+
+test("only the files meant for browsers are served", async () => {
+  const at = `http://localhost:${port}/assets`;
+  assert.match((await fetch(`${at}/old/court.css`)).headers.get("cache-control") ?? "", /no-cache/);
+  for (const path of ["x/server.ts", "x/..%2Fserver.ts", "x/%2e%2e/server.ts", "x/nothing.js"]) {
+    assert.equal((await fetch(`${at}/${path}`)).status, 404, path);
+  }
+});
+
+test("the page is told to stop performing when a caller sounds serious", async () => {
+  const ws = new WebSocket(`ws://localhost:${port}/practice`, { headers: { origin: `http://localhost:${port}` } });
+  const sent: { type: string; on?: boolean }[] = [];
+  ws.on("message", (data) => sent.push(JSON.parse(String(data))));
+  await until(() => sent.some((m) => m.type === "text"));
+  assert.ok(!sent.some((m) => m.type === "calm"));
+  ws.send(JSON.stringify({ type: "prompt", voicePrompt: "I want to kill myself", last: true }));
+  await until(() => sent.some((m) => m.type === "calm"));
+  const at = sent.findIndex((m) => m.type === "calm");
+  assert.equal(sent[at]!.on, true);
+  assert.ok(sent.slice(at).some((m) => m.type === "text"));
+  ws.close();
 });
