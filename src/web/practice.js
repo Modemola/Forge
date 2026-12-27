@@ -1,5 +1,6 @@
 import { detect, nameOf } from "./cast.js";
 import { createStage, moodOf } from "./stage.js";
+import { openLine } from "./line.js";
 import { speechFor } from "./voices.js";
 
 // The practice courtroom. It speaks the same messages as Twilio's Conversation
@@ -19,7 +20,8 @@ const CAST = {
   CLERK: { name: "Clerk", colour: "#2b4bd0" },
 };
 
-let socket;
+/** The line to the court. */
+let court;
 let role = "CLERK";
 let line = null;
 let pending = "";
@@ -38,16 +40,11 @@ let ruled = "";
 let nextWitness = null;
 let ticking;
 
-/** Said before the line was open. */
-let early = [];
 /** Interruptions the court has not answered yet, and what arrived in the meantime. */
 let unanswered = 0;
 let held = [];
 
-function send(message) {
-  if (socket?.readyState === 1) socket.send(JSON.stringify(message));
-  else if (socket?.readyState === 0) early.push(message);
-}
+const send = (message) => court?.send(message);
 /** Lets the court know that an answer is on its way, so that it does not take this for silence. */
 let mentioned = 0;
 function stillTalking(words) {
@@ -184,6 +181,7 @@ function next() {
     }
     return;
   }
+  clearTimeout(stuck);
   if (!current) {
     stopListening();
     send({ type: "info", name: "agentSpeaking", value: "on" });
@@ -332,7 +330,7 @@ function hush() {
   quiet();
   if (!cut) return;
   const upTo = `${heard} ${(cut.words ?? "").slice(0, cut.reached ?? 0)}`.trim();
-  if (socket?.readyState === 1) unanswered += 1;
+  if (court && !over) unanswered += 1;
   send({ type: "interrupt", utteranceUntilInterrupt: upTo });
   send({ type: "info", name: "agentSpeaking", value: "off" });
 }
@@ -419,6 +417,22 @@ function answer(text) {
   button("thinking");
   replies += 1;
   send({ type: "prompt", voicePrompt: words, last: true });
+  expectReply();
+}
+
+/** The court always answers well inside this time. If it has not, give the caller their turn back. */
+let stuck;
+function expectReply() {
+  clearTimeout(stuck);
+  stuck = setTimeout(() => {
+    if (over || current) return;
+    if (!court.settled()) return expectReply();
+    unanswered = 0;
+    for (const one of held.splice(0)) receive(one);
+    if (current || ears) return;
+    listen();
+    setStatus("The court lost its place. Please say that again.");
+  }, 15_000);
 }
 
 function object() {
@@ -488,7 +502,8 @@ const ENDINGS = {
 function finish(title = "", after = "") {
   over = true;
   stopListening();
-  socket?.close(1000);
+  clearTimeout(stuck);
+  court?.close();
   awake?.release?.().catch(() => {});
   quiet();
   stage.look("WIDE");
@@ -515,6 +530,8 @@ async function stayAwake() {
 document.addEventListener("visibilitychange", () => {
   stayAwake();
   wake();
+  // The network may have gone while nobody was looking. Asking is how the line finds out.
+  if (!document.hidden && !over) send({ type: "info", name: "here" });
 });
 
 /** A phone call or a locked screen can put the sound to sleep. */
@@ -541,20 +558,23 @@ $("start").onclick = () => {
   }
   button("thinking");
   talk.textContent = "All rise";
-  socket = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/practice${location.search}`);
-  socket.onopen = () => {
-    for (const message of early.splice(0)) send(message);
-  };
-  socket.onmessage = (event) => receive(JSON.parse(event.data));
-  socket.onclose = (event) => {
-    if (over) return;
-    hush();
-    // The case was decided before the line went, so nothing is lost.
-    if (ruled && !$("card").hidden) finish();
-    else if (event.code === 1013) finish("The court is full.", "Please try again a little later.");
-    else finish("The line dropped.", "That was us or the network, not your case.");
-  };
+  court = openLine(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/practice${location.search}`, { receive, waiting: badSignal, lost });
 };
+
+const BAD_SIGNAL = "Weak signal. Reconnecting...";
+function badSignal(on) {
+  if (on) setStatus(BAD_SIGNAL);
+  else if (status.textContent === BAD_SIGNAL) setStatus("");
+}
+
+function lost(code) {
+  if (over) return;
+  hush();
+  // The case was decided before the line went, so nothing is lost.
+  if (ruled && !$("card").hidden) finish();
+  else if (code === 1013) finish("The court is full.", "Please try again a little later.");
+  else finish("The line dropped.", "That was us or the network, not your case.");
+}
 
 talk.onclick = () => {
   wake();

@@ -224,3 +224,30 @@ test("Chrome on an iPhone hides its own toolbars' height, so the buttons are kep
   assert.ok(bottom <= 852 - 182, `the last button ends at ${bottom}`);
   await page.close();
 });
+
+test("a connection that dies without a word is noticed, and the trial carries on where it was", options, async () => {
+  const page = await browser.newPage({ viewport: { width: 390, height: 664 } });
+  await page.addInitScript(VOICE);
+  let dead = false;
+  let lines = 0;
+  await page.routeWebSocket(/\/practice/, (ws: any) => {
+    const mine = ++lines;
+    const real = ws.connectToServer();
+    ws.onMessage((text: string) => { if (mine > 1 || !dead) real.send(text); });
+    real.onMessage((text: string) => { if (mine > 1 || !dead) ws.send(text); });
+  });
+  await page.goto(`${site}/practice?sue=my+kettle`);
+  await page.click("#start");
+  await page.waitForFunction("/Listening/.test(document.getElementById('talk').textContent)");
+  dead = true;
+  await page.fill("#text", "it screams at me");
+  await page.press("#text", "Enter");
+  await page.waitForFunction("/Thinking/.test(document.getElementById('talk').textContent)");
+  await page.waitForFunction("/Object/.test(document.getElementById('talk').textContent)", null, { timeout: 9000 });
+  assert.equal(lines, 2);
+  assert.equal(await page.textContent("#status").then((s: string) => /signal/.test(s)), false);
+  const log = await page.textContent("#log");
+  assert.equal(log.match(/All rise/g).length, 1, "nothing is said twice");
+  assert.equal(log.match(/it screams at me/g).length, 1);
+  await page.close();
+});

@@ -48,7 +48,7 @@ export function practicePage(suing = "", appeal = false): string {
 </div></section>
 <section id="record" role="dialog" aria-modal="true" aria-label="Everything said so far" hidden><button id="close" class="plain" type="button">Close</button><div id="log"></div></section>
 <footer>Every voice is AI. Your browser turns your speech into text, and some browsers send the audio to their maker to do it. An outside AI service then reads that text, so please keep private details out of it. This is comedy, not legal advice.</footer>`,
-    { kind: "court", script: "practice.js", colour: "#2a1233", head: `<link rel="modulepreload" href="${asset("stage.js")}"><link rel="modulepreload" href="${asset("voices.js")}">` },
+    { kind: "court", script: "practice.js", colour: "#2a1233", head: `<link rel="modulepreload" href="${asset("stage.js")}"><link rel="modulepreload" href="${asset("voices.js")}"><link rel="modulepreload" href="${asset("line.js")}">` },
   );
 }
 

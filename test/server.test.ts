@@ -408,3 +408,42 @@ test("a ruling still being written when the server stops is filed anyway", async
   assert.equal(filed.ruling!.winner, "defendant", "as the judge said");
   stop();
 });
+
+test("a browser trial waits for a lost connection, and catches up without repeating anything", async () => {
+  const { visit, live, stop } = await another({ holdMs: 400 });
+  const first = visit("1.1.1.1");
+  await until(() => first.sent.some((m) => m.type === "text" && /\?/.test(String(m.token))));
+  const id = first.sent.find((m) => m.type === "line")!.id;
+  const seen = Math.max(...first.sent.map((m) => Number(m.n ?? 0)));
+  const answer = JSON.stringify({ type: "prompt", voicePrompt: "It screams at me", last: true, n: 1 });
+  first.ws.send(answer);
+  await until(() => first.sent.some((m) => m.type === "heard" && m.upTo === 1));
+  first.ws.terminate();
+  await wait(100);
+  assert.equal(live.size, 1);
+
+  const second = visit("1.1.1.1", `/practice?line=${id}&after=${seen}`);
+  await until(() => second.sent.some((m) => m.type === "text"));
+  assert.equal(second.sent[0]!.heard, 1);
+  second.ws.send(answer);
+  await wait(150);
+  const [call] = live.values();
+  assert.equal(call!.turns.length, 1, "the same answer twice counts once");
+  assert.equal(call!.turns[0]!.caller, "It screams at me");
+  assert.deepEqual(second.sent.filter((m) => m.n).map((m) => m.n), second.sent.filter((m) => m.n).map((_, i) => seen + 1 + i));
+
+  second.ws.terminate();
+  await until(() => live.size === 0);
+  const late = visit("1.1.1.1", `/practice?line=${id}&after=0`);
+  await until(() => late.closed === 4404);
+  stop();
+});
+
+test("leaving the page on purpose frees the place at once", async () => {
+  const { visit, live, stop } = await another();
+  const guest = visit("1.1.1.1");
+  await until(() => live.size === 1);
+  guest.ws.close(1001);
+  await until(() => live.size === 0);
+  stop();
+});

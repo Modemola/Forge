@@ -32,11 +32,15 @@ export type ServerConfig = {
   phoneLine?: boolean;
   /** How many browser trials to allow in a day. Zero closes the practice courtroom. */
   practicePerDay?: number;
+  /** How long a browser trial waits for a lost connection to come back. */
+  holdMs?: number;
 };
 
 const RECONNECT_MS = 20_000;
 const PRACTICE_PER_VISITOR = 15;
 const PING_MS = 30_000;
+/** How long a browser trial waits for somebody whose connection dropped. */
+const HOLD_MS = 60_000;
 /** Long enough for the page to hear that the trial is over and hang up first. */
 const LINGER_MS = 5_000;
 const ROLE_OF = new Map(Object.entries(VOICES).map(([role, voice]) => [voice, role as Role]));
@@ -60,6 +64,8 @@ export function createCourt(config: ServerConfig) {
   /** Trials that are about to start. They need a place too. */
   let starting = 0;
   const visitors = new Map<string, number>();
+  /** Browser trials by the name of their line, so that a page can come back to its own. */
+  const desks = new Map<string, { join: (ws: WebSocket, after: number) => void }>();
   /** Which socket each call is using. After a reconnection, the old one no longer matters. */
   const lines = new WeakMap<CourtCall, WebSocket>();
   const reconnects = new Map<string, NodeJS.Timeout>();
@@ -178,6 +184,11 @@ export function createCourt(config: ServerConfig) {
   /** A trial in the browser, with the browser standing in for Twilio. */
   function practise(ws: WebSocket, from: string, asked: URLSearchParams): void {
     ws.on("error", (error) => console.warn("Practice socket error:", error.message));
+    const wanted = asked.get("line");
+    if (wanted) {
+      const desk = desks.get(wanted);
+      return desk ? desk.join(ws, Math.max(0, Number(asked.get("after")) || 0)) : ws.close(4404, "That trial is over.");
+    }
     const mine = visitors.get(from) ?? 0;
     const refused =
       full() ||
@@ -188,53 +199,96 @@ export function createCourt(config: ServerConfig) {
     if (refused) return ws.close(1013, "The court is full right now. Please try again later.");
 
     visitors.set(from, mine + 1);
-    // A phone that loses its signal says nothing, and would keep its place for a long time.
+    const id = randomBytes(12).toString("hex");
+    /** Everything said so far. A page that lost its connection asks for the part it missed. */
+    const said: string[] = [];
+    let heard = 0;
+    let line = ws;
     let there = true;
-    ws.on("pong", () => (there = true));
-    const pings = setInterval(() => {
-      if (!there) return ws.terminate();
-      there = false;
-      ws.ping();
-    }, PING_MS);
+    let holding: NodeJS.Timeout | undefined;
+    let giveUp: NodeJS.Timeout | undefined;
 
-    const tell = (message: object) => {
-      if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(message));
+    const pass = (text: string) => {
+      if (line.readyState === line.OPEN) line.send(text);
     };
+    const tell = (message: object) => {
+      const text = JSON.stringify({ ...message, n: said.length + 1 });
+      said.push(text);
+      pass(text);
+    };
+    // A phone that loses its signal says nothing, and would keep its place for a long time.
+    const pings = setInterval(() => {
+      if (!there) return line.terminate();
+      there = false;
+      if (line.readyState === line.OPEN) line.ping();
+    }, PING_MS);
+    const leave = () => {
+      if (!desks.delete(id)) return;
+      clearInterval(pings);
+      clearInterval(holding);
+      clearTimeout(giveUp);
+      const left = (visitors.get(from) ?? 1) - 1;
+      if (left) visitors.set(from, left);
+      else visitors.delete(from);
+      started.then((call) => call.dispose()).catch(() => {});
+    };
+    const join = (next: WebSocket, after: number) => {
+      const old = line;
+      line = next;
+      there = true;
+      clearInterval(holding);
+      clearTimeout(giveUp);
+      if (old !== next) old.terminate();
+      pass(JSON.stringify({ type: "line", id, heard }));
+      for (const text of said.slice(after)) pass(text);
+      next.on("pong", () => (there = true));
+      next.on("message", (data) => {
+        const message = understand(data);
+        if (!message || line !== next) return;
+        if (Number.isSafeInteger(message.n)) {
+          const repeated = message.n! <= heard;
+          heard = Math.max(heard, message.n!);
+          pass(JSON.stringify({ type: "heard", upTo: heard }));
+          if (repeated) return;
+        }
+        if (message.voicePrompt) message.voicePrompt = message.voicePrompt.slice(0, 600);
+        started.then((call) => {
+          const honoured = !call.closing;
+          call.handle(message);
+          // Words may still be on their way. This tells the page which of them no longer count.
+          if (message.type === "interrupt") tell({ type: "interrupted", honoured });
+        }).catch(() => {});
+      });
+      next.on("close", (code) => {
+        if (line !== next || !desks.has(id)) return;
+        // Leaving the page is on purpose. Anything else may be a phone changing networks.
+        if ([1000, 1001, 1005, 1011].includes(code)) return leave();
+        // Nobody can answer while they are away, so it does not count as silence.
+        holding = setInterval(() => {
+          started.then((call) => call.handle({ type: "prompt", voicePrompt: "...", last: false })).catch(() => {});
+        }, 3_000);
+        giveUp = setTimeout(leave, config.holdMs ?? HOLD_MS);
+      });
+    };
+
     let trial: CourtCall | null = null;
     let calm = false;
     const send = (message: Outbound) => {
       // When a caller says something serious, the page stops performing too.
       if (trial && trial.trial.care !== calm) tell({ type: "calm", on: (calm = trial.trial.care) });
       tell(message.type === "config" ? { type: "speaker", role: ROLE_OF.get(message.language.voice) } : message);
-      if (message.type === "end") setTimeout(() => ws.close(1000), LINGER_MS).unref();
+      if (message.type === "end") setTimeout(() => line.close(1000), LINGER_MS).unref();
     };
-    const sessionId = `practice-${randomBytes(12).toString("hex")}`;
-    const started = begin(sessionId, "", send, (id) => tell({ type: "ruling", id }), asked.get("appeal") ?? "", cleanThing(asked.get("sue") ?? ""));
+    const started = begin(`practice-${id}`, "", send, (ruling) => tell({ type: "ruling", id: ruling }), asked.get("appeal") ?? "", cleanThing(asked.get("sue") ?? ""));
+    desks.set(id, { join });
+    join(ws, 0);
     void started.then((call) => {
       trial = call;
       if (call.trial.care) tell({ type: "calm", on: (calm = true) });
     }, () => {});
     started.catch((error) => {
       console.error("Could not start practice:", error);
-      ws.close(1011);
-    });
-    ws.on("message", (data) => {
-      const message = understand(data);
-      if (!message) return;
-      if (message.voicePrompt) message.voicePrompt = message.voicePrompt.slice(0, 600);
-      started.then((call) => {
-        const honoured = !call.closing;
-        call.handle(message);
-        // Words may still be on their way. This tells the page which of them no longer count.
-        if (message.type === "interrupt") tell({ type: "interrupted", honoured });
-      }).catch(() => {});
-    });
-    ws.on("close", () => {
-      clearInterval(pings);
-      const left = (visitors.get(from) ?? 1) - 1;
-      if (left) visitors.set(from, left);
-      else visitors.delete(from);
-      started.then((call) => call.dispose()).catch(() => {});
+      line.close(1011);
     });
   }
 
@@ -395,7 +449,7 @@ function address(req: IncomingMessage): URL | null {
 }
 
 /** Anybody can send anything, so only fields of the right type get through. */
-function understand(data: unknown): (Inbound & { sessionId?: string; from?: string }) | null {
+function understand(data: unknown): (Inbound & { sessionId?: string; from?: string; n?: number }) | null {
   let message: unknown;
   try {
     message = JSON.parse(String(data));
