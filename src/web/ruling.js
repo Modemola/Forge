@@ -31,7 +31,7 @@ if (actor) {
 const share = document.getElementById("share");
 if (share) {
   share.onclick = async () => {
-    const link = { title: document.title, text: "The court has ruled. Do you agree?", url: location.href };
+    const link = { title: document.title, text: share.dataset.text, url: location.href };
     try {
       if (navigator.share) await navigator.share(link);
       else {

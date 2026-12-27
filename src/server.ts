@@ -13,7 +13,7 @@ import { RulingStore, SEALED, type Ruling } from "./ruling.ts";
 import { MemoryStore } from "./memory.ts";
 import { chooseDatabase, RedisVault } from "./vault.ts";
 import { SOUNDS, type Sound } from "./sounds.ts";
-import { BUSY, type Line } from "./script.ts";
+import { browserOpening, BUSY, cleanThing, soundsSerious, type Line } from "./script.ts";
 import { chooseServices } from "./services.ts";
 
 export type ServerConfig = {
@@ -45,6 +45,11 @@ function farewell(id: string, host: string): Line[] {
     { role: "CLERK", text: `Your ruling is case ${number}. That's ${number}. Look it up at ${site}. And if anyone you know thinks the judge got it wrong, tell them to call and appeal. All rise!` },
   ];
 }
+
+/** In the browser, the ruling is one tap away. */
+const BROWSER_FAREWELL: Line[] = [
+  { role: "CLERK", text: "Your ruling is typed up! If anyone you know thinks the judge got it wrong, send it to them. They can appeal. All rise!" },
+];
 
 export function createCourt(config: ServerConfig) {
   const { publicHost, store, memories, phoneLine = true, practicePerDay = 0 } = config;
@@ -102,7 +107,7 @@ export function createCourt(config: ServerConfig) {
     if (req.method === "POST" && url.pathname === "/voice") return answer(req, res);
     if (req.method !== "GET") return reply(res, 405, "text/plain", "Method not allowed");
     if (url.pathname === "/") return reply(res, 200, "text/html", homePage(config.phone, practicePerDay > 0, publicHost));
-    if (practicePerDay > 0 && url.pathname === "/practice") return reply(res, 200, "text/html", practicePage());
+    if (practicePerDay > 0 && url.pathname === "/practice") return reply(res, 200, "text/html", practicePage(cleanThing(url.searchParams.get("sue") ?? ""), url.searchParams.has("appeal")));
     const file = findAsset(url.pathname);
     if (file) {
       const small = file.gzip && /\bgzip\b/.test(String(req.headers["accept-encoding"] ?? ""));
@@ -142,7 +147,7 @@ export function createCourt(config: ServerConfig) {
   http.on("upgrade", (req, socket, head) => {
     const path = new URL(req.url ?? "/", "http://court").pathname;
     if (path === "/practice" && practicePerDay > 0 && sameOrigin(req)) {
-      sockets.handleUpgrade(req, socket, head, (ws) => practise(ws, visitor(req), new URL(req.url ?? "/", "http://court").searchParams.get("appeal") ?? ""));
+      sockets.handleUpgrade(req, socket, head, (ws) => practise(ws, visitor(req), new URL(req.url ?? "/", "http://court").searchParams));
       return;
     }
     const allowed =
@@ -155,7 +160,7 @@ export function createCourt(config: ServerConfig) {
   });
 
   /** A trial in the browser, with the browser standing in for Twilio. */
-  function practise(ws: WebSocket, from: string, appealId: string): void {
+  function practise(ws: WebSocket, from: string, asked: URLSearchParams): void {
     const full =
       live.size >= config.maxCalls ||
       overDailyLimit(`practice:${from}`, PRACTICE_PER_VISITOR) ||
@@ -173,7 +178,7 @@ export function createCourt(config: ServerConfig) {
       tell(message.type === "config" ? { type: "speaker", role: ROLE_OF.get(message.language.voice) } : message);
     };
     const sessionId = `practice-${randomBytes(12).toString("hex")}`;
-    const started = begin(sessionId, "", send, (id) => tell({ type: "ruling", id }), appealId);
+    const started = begin(sessionId, "", send, (id) => tell({ type: "ruling", id }), asked.get("appeal") ?? "", cleanThing(asked.get("sue") ?? ""));
     void started.then((call) => (trial = call), () => {});
     started.catch((error) => {
       console.error("Could not start practice:", error);
@@ -252,7 +257,7 @@ export function createCourt(config: ServerConfig) {
     ws.on("error", (error) => console.warn("Socket error:", error.message));
   }
 
-  async function begin(sessionId: string, from: string, send: (message: Outbound) => void, onDecided?: (id: string) => void, appealId = ""): Promise<CourtCall> {
+  async function begin(sessionId: string, from: string, send: (message: Outbound) => void, onDecided?: (id: string) => void, appealId = "", suing = ""): Promise<CourtCall> {
     const key = memories?.key(from) ?? null;
     const [id, memory] = await Promise.all([store.reserve(), key ? memories!.get(key) : null]);
     let ruling: Promise<Ruling> | null = null;
@@ -265,7 +270,9 @@ export function createCourt(config: ServerConfig) {
       send,
       findCase,
       brain: config.brain,
-      farewell: farewell(id, publicHost),
+      farewell: onDecided ? BROWSER_FAREWELL : farewell(id, publicHost),
+      // Anything worrying in that box is answered like speech, not read back as a joke.
+      ...(onDecided && { opening: browserOpening(soundsSerious(suing) ? "" : suing), suing: appealing ? "" : suing }),
       soundUrl: (sound) => `${onDecided ? "" : `https://${publicHost}`}/sounds/${sound}.wav`,
       onVerdict: (turns, appeal) => {
         onDecided?.(id);

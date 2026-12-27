@@ -38,6 +38,10 @@ export type CallOptions = {
   onVerdict?: (turns: Turn[], appeal?: Appeal) => void;
   /** Looks up an earlier ruling, so that a caller can appeal it. */
   findCase?: (id: string) => Promise<Appeal | null>;
+  /** Said first, if not the usual words. */
+  opening?: Line[];
+  /** What they told the web page they are suing. */
+  suing?: string;
   /** Spoken after the verdict, such as where to find the ruling. */
   farewell?: Line[];
   /** What we kept from last time, if the caller agreed to that. */
@@ -110,6 +114,7 @@ export class CourtCall {
   /** The clerk is waiting for a case number, or looking one up. */
   #docket: "closed" | "asked" | "searching" = "closed";
   #keys = "";
+  #suing = "";
 
   #playUntil = 0;
   #speaking = false;
@@ -127,6 +132,7 @@ export class CourtCall {
     const tie = options.lean ?? (memory ? (memory.winner === "plaintiff" ? "defendant" : "plaintiff") : Math.random() < FRIENDLY ? "plaintiff" : "defendant");
     this.trial = new Trial(Date.now(), options.twist ?? pickTwist(memory?.twist), tie);
     this.#send = options.send;
+    this.#suing = options.suing ?? "";
     this.#timing = { ...TIMING, ...options.timing };
     this.#limit = setTimeout(() => {
       if (!this.trial.care && !this.#closing) this.#close(MISTRIAL);
@@ -145,7 +151,7 @@ export class CourtCall {
   open(appeal?: Appeal): void {
     if (appeal) return this.#openAppeal(appeal);
     this.#play("order");
-    this.#say(this.#options.memory ? welcomeBack(this.#options.memory) : OPENING);
+    this.#say(this.#options.memory ? welcomeBack(this.#options.memory) : (this.#options.opening ?? OPENING));
     this.#listen();
   }
 
@@ -272,6 +278,10 @@ export class CourtCall {
 
     if (this.#atTheDocket(said)) return;
 
+    if (this.#suing) {
+      said = `I'm suing ${this.#suing}. ${said}`;
+      this.#suing = "";
+    }
     const phase = this.trial.phase();
     const turn: Turn = { caller: said, cue: direction(this.trial, phase, this.#cutOff, this.#forgotten ? undefined : this.#options.memory, this.#appeal, said), spoken: [] };
     this.#cutOff = null;

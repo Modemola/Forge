@@ -27,6 +27,7 @@ function flap(times) {
 function show(kind, title, line, label) {
   actor.innerHTML = thing(kind);
   actor.dataset.mood = "smug";
+  actor.dataset.kind = kind;
   if (label) {
     const tag = document.createElement("b");
     tag.className = "label";
@@ -63,6 +64,11 @@ for (const kind of kinds) {
   };
   $(".shelf div").append(button);
 }
+
+// Nothing typed? Then it is the one in the dock.
+input?.form.addEventListener("submit", () => {
+  if (!input.value.trim()) input.value = LINES[kinds.find((kind) => actor.dataset.kind === kind) ?? kinds[0]][2];
+});
 
 // What you type climbs into the dock.
 let typing;

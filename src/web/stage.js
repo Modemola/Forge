@@ -4,12 +4,13 @@
 import { clerk, judge, nameOf, ready, thing } from "./cast.js";
 
 const still = matchMedia("(prefers-reduced-motion: reduce)");
+// Each shot has a middle, a size to fit, and a top that must never be cut off.
 const SHOTS = {
-  JUDGE: { x: 830, y: 390, w: 520, h: 620 },
-  DEFENDANT: { x: 1230, y: 560, w: 430, h: 540 },
-  CLERK: { x: 460, y: 565, w: 420, h: 530 },
-  WITNESS: { x: 130, y: 560, w: 430, h: 540 },
-  WIDE: { x: 790, y: 455, w: 1330, h: 770 },
+  JUDGE: { x: 830, y: 390, w: 520, h: 620, top: 84 },
+  DEFENDANT: { x: 1230, y: 560, w: 430, h: 540, top: 310 },
+  CLERK: { x: 460, y: 565, w: 420, h: 530, top: 286 },
+  WITNESS: { x: 130, y: 560, w: 430, h: 540, top: 310 },
+  WIDE: { x: 790, y: 455, w: 1330, h: 770, top: -150 },
 };
 const MOODS = [
   ["angry", /outrag|scoff|huff|anger|angr|furious|snap|shout|boom|indignant|grumbl|roar/],
@@ -55,7 +56,7 @@ export function createStage(root) {
     // A wide screen has room for the neighbours, so it stands further back.
     const wide = w / h > 1.35 && shot !== SHOTS.WIDE;
     const scale = Math.max(Math.min(w / shot.w, h / (wide ? 720 : shot.h)), 0.2);
-    const middle = wide ? 480 : shot.y;
+    const middle = Math.min(wide ? 480 : shot.y, shot.top + h / 2 / scale);
     for (const [layer, depth] of layers) {
       // Nearer layers slide further, which is what makes a flat drawing look deep.
       const x = SHOTS.WIDE.x + (shot.x - SHOTS.WIDE.x) * (lite ? 1 : depth);

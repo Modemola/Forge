@@ -24,7 +24,7 @@ export function toAppeal(stored: StoredRuling): Appeal | null {
   return {
     id: stored.id,
     title: clean(card.title),
-    thing: clean(card.thing || "the defendant"),
+    thing: clean(card.thing || "the defendant").replace(/^an? /i, "the "),
     winner: card.winner,
     reason: clean(card.reason),
     sentence: clean(card.sentence),

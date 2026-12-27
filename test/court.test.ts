@@ -311,6 +311,18 @@ test("cues in brackets are heard, not read out, however they arrive", () => {
   }
 });
 
+test("the first answer reaches the writer with the thing being sued", async () => {
+  const brain = new FakeBrain("@JUDGE Go on?", "@JUDGE And?");
+  const { call, say } = start(brain, { suing: "my kettle" });
+  say("it screams");
+  await until(() => brain.scenes.length === 1 && !call.busy);
+  assert.equal(brain.scenes[0]!.turns[0]!.caller, "I'm suing my kettle. it screams");
+  say("every morning");
+  await until(() => brain.scenes.length === 2);
+  assert.equal(brain.scenes[1]!.turns[1]!.caller, "every morning");
+  call.dispose();
+});
+
 test("a caller's age, looks and tiredness are off limits", async () => {
   for (const text of ["I just turned forty", "I'm tired", "it says my weight wrong", "it makes me look old"]) assert.equal(isTender(text), true, text);
   for (const text of ["my old printer jams", "forty emails a day", "I have two of them", "the tyre is bald", "I bought an old car", "I waited forty minutes"]) assert.equal(isTender(text), false, text);

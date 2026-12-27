@@ -13,6 +13,20 @@ export const OPENING: Line[] = [
   },
 ];
 
+/** In the browser nobody is on the phone, and we often know the thing already. */
+export function browserOpening(suing = ""): Line[] {
+  const thing = suing.replace(/\b(my|our)\b/gi, "your").replace(/\bI\b/g, "you").replace(/\bme\b/gi, "you");
+  return [
+    OPENING[0]!,
+    { role: "JUDGE", text: suing ? `[sighs] Sit down. You are suing ${thing}. What did it do to you?` : "[sighs] Sit down. What are you suing, and what did it do to you?" },
+  ];
+}
+
+/** What somebody typed into "What are you suing?", without anything that could pass for a stage direction. */
+export function cleanThing(text: string): string {
+  return text.replace(/[^\p{L}\p{N}\s'’&,-]/gu, " ").replace(/\s+/g, " ").trim().replace(/^(i'?m |i’m |i am |i want to )?(suing|sue) /i, "").slice(0, 80).trim();
+}
+
 /** For a caller who agreed to be remembered. */
 export function welcomeBack(memory: Memory): Line[] {
   return [
@@ -68,7 +82,7 @@ export const NUDGES: Line[][] = [
 ];
 
 export const ABANDONED: Line[] = [
-  { role: "JUDGE", text: "Case dismissed for lack of a plaintiff. Call back when you're ready to fight." },
+  { role: "JUDGE", text: "Case dismissed for lack of a plaintiff. Come back when you're ready to fight." },
 ];
 
 export const TROUBLE: Line[] = [
@@ -83,7 +97,7 @@ export const LOST_THREAD: Line[] = [
 export const CUT_SHORT_VERDICT: Line[] = [{ role: "JUDGE", text: "And that is all I have to say. Court is adjourned." }];
 
 export const MISTRIAL: Line[] = [
-  { role: "JUDGE", text: "I'm declaring a mistrial. The fault is ours, not yours. Please call again in a few minutes." },
+  { role: "JUDGE", text: "I'm declaring a mistrial. The fault is ours, not yours. Please try again in a few minutes." },
 ];
 
 export const CARE_CHECK: Line[] = [
@@ -162,7 +176,7 @@ Match how they talk. If the caller uses a dialect, slang or Pidgin, the defendan
 
 Stay with the facts. The caller's story is true unless they contradict it themselves, and the defendant argues about what the facts mean. Once in the trial, the defendant may accuse them of one small, harmless, very human act with that very thing, such as a kick, a sulk or a lie, which they can deny. Beyond that, do not invent meals, objects, clothes, habits, bills or events in the caller's life.
 Do not lean on the pattern "I am a something, not a something else". Use it at most once in a trial.
-Avoid piled-up adjectives, random absurdity, stock puns and courtroom clichés. Never compare anything to abuse, assault or real crimes, and never use those words, even in a charge.
+Avoid piled-up adjectives, random absurdity, stock puns and courtroom clichés. Never compare anything to abuse, choking, hostage-taking, assault or real violence, and never use those words, even in a charge.
 Acting directions must be things a voice can do, such as [sighs] or [whispering], never movements such as [leans in].
 
 # Your private note

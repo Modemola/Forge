@@ -194,6 +194,26 @@ test("a trial can be played in the browser, but not from another website", async
   await wait(30);
 });
 
+test("the browser court already knows what is being sued, and never pretends to be a phone", async () => {
+  const page = await (await fetch(`http://localhost:${port}/practice?sue=${encodeURIComponent("my <b>alarm</b> clock")}`)).text();
+  assert.match(page, /You v\. your b alarm b clock/);
+  assert.match(await (await fetch(`http://localhost:${port}/practice?appeal=123456`)).text(), /The appeal/);
+  const listen = async (query: string) => {
+    const ws = new WebSocket(`ws://localhost:${port}/practice${query}`, { headers: { origin: `http://localhost:${port}` } });
+    const words: string[] = [];
+    ws.on("message", (data) => words.push(JSON.parse(String(data)).token ?? ""));
+    await until(() => /\?/.test(words.join("")));
+    ws.close();
+    return words.join("");
+  };
+  const told = await listen("?sue=I%27m+suing+my+%5Blaughs%5D+kettle");
+  assert.match(told, /You are suing your laughs kettle\. What did it do to you\?/);
+  assert.doesNotMatch(told, /phone call/);
+  const serious = await listen("?sue=I+want+to+die");
+  assert.doesNotMatch(serious, /to die/, "never read back as a joke");
+  await wait(30);
+});
+
 test("without a way to check Twilio's signature, the phone line stays closed", async () => {
   const closed = createCourt({
     publicHost: HOST, phone: "", authToken: null, phoneLine: false, maxCalls: 2, maxPerNumber: 2, memories: null,

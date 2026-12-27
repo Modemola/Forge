@@ -25,7 +25,10 @@ let pending = "";
 let queue = [];
 let current = null;
 let heard = "";
-let sound = null;
+let waiting = null;
+let gallerySound = null;
+let locked = false;
+let replies = 0;
 let ears = null;
 let over = true;
 let mute = false;
@@ -35,7 +38,7 @@ let nextWitness = null;
 let ticking;
 
 const send = (message) => socket?.readyState === 1 && socket.send(JSON.stringify(message));
-const plain = (text) => text.replace(/\[[^\]]*\]/g, " ").replace(/\s+/g, " ");
+const plain = (text) => text.replace(/\[[^\]]*\]/g, " ").replace(/\bA I\b/g, "AI").replace(/\s+/g, " ");
 
 function add(kind, name, text) {
   const p = document.createElement("p");
@@ -49,6 +52,59 @@ function add(kind, name, text) {
   return words;
 }
 
+// Sound
+
+// Phones only let a page make noise after a tap, and only Web Audio stays allowed
+// for the rest of the visit. Fetching early means a laugh is never late.
+let audio = null;
+const loaded = new Map();
+function load(url) {
+  if (!loaded.has(url)) {
+    loaded.set(url, fetch(url).then((r) => r.arrayBuffer()).then((data) => new Promise((yes, no) => audio.decodeAudioData(data, yes, no))));
+    loaded.get(url).catch(() => loaded.delete(url));
+  }
+  return loaded.get(url);
+}
+function unlock() {
+  const Context = window.AudioContext || window.webkitAudioContext;
+  if (!Context) return;
+  audio = new Context();
+  audio.resume?.().catch?.(() => {});
+  for (const name of ["order", "gavel", "chuckle", "laugh", "gasp", "cheer", "groan", "murmur", "papers", "door"]) load(`/sounds/${name}.wav`).catch(() => {});
+}
+/** Plays a sound. `then` runs as it fades, or at once if it cannot be heard. */
+function play(url, then = () => {}) {
+  let source = null;
+  let stopped = false;
+  let told = false;
+  const done = () => {
+    if (told) return;
+    told = true;
+    then();
+  };
+  if (!audio) return done(), { stop() {} };
+  // On a bad network the show goes on without it.
+  const late = setTimeout(() => ((stopped = true), done()), 900);
+  load(url).then((buffer) => {
+    clearTimeout(late);
+    if (stopped) return;
+    source = audio.createBufferSource();
+    source.buffer = buffer;
+    source.connect(audio.destination);
+    source.start();
+    setTimeout(done, Math.max(0, buffer.duration - 0.45) * 1000);
+  }).catch(() => (clearTimeout(late), done()));
+  return {
+    stop() {
+      stopped = true;
+      clearTimeout(late);
+      try {
+        source?.stop();
+      } catch {}
+    },
+  };
+}
+
 // Speaking
 
 /** Different voices where the device has them. Otherwise pitch tells them apart. */
@@ -58,11 +114,11 @@ function voiceFor(who) {
   return english[Object.keys(CAST).indexOf(who) % (english.length || 1)] ?? null;
 }
 
-function enqueue(text) {
+function enqueue(text, final) {
   const words = plain(text).trim();
   if (!words) return;
   introduce(words);
-  queue.push({ role, words, text });
+  queue.push({ role, words, text, final });
   if (!current) next();
 }
 
@@ -87,6 +143,8 @@ function next() {
       quiet();
       send({ type: "info", name: "agentSpeaking", value: "off" });
       if (over) return finish();
+      // After the last word, all that is left is for the court to close.
+      if (locked) return (talk.textContent = "Court is adjourned");
       listen();
     }
     return;
@@ -96,27 +154,22 @@ function next() {
     send({ type: "info", name: "agentSpeaking", value: "on" });
   }
   current = item;
+  // Nobody may talk over the verdict, or its end would be lost.
+  // A groan or a cheer in the middle of it changes nothing.
+  if (!item.sound) locked = Boolean(item.final);
+  button();
   if (item.sound) {
     const gallery = /(laugh|chuckle|gasp|cheer|groan)\.wav$/.exec(item.sound)?.[1];
     if (gallery && calm) return next();
     if (gallery) stage.gallery(gallery);
     else if (!calm) stage.gavel();
-    let done = false;
-    const over = () => {
-      if (done) return;
-      done = true;
-      if (current === item) next();
-    };
     // Without sound, the gallery still gets its moment.
-    if (mute || calm) return setTimeout(over, 750);
-    sound = new Audio(item.sound);
-    // The next voice comes in over the last of the echo.
-    sound.ontimeupdate = (event) => event.target.duration - event.target.currentTime < 0.45 && over();
-    sound.onended = sound.onerror = over;
-    sound.play().catch(over);
-    return setTimeout(over, 3500);
+    const after = () => current === item && next();
+    if (mute || calm) return setTimeout(after, 750);
+    gallerySound = play(item.sound, after);
+    return;
   }
-  setStatus(`${CAST[item.role].name} is speaking`);
+  setStatus(!calm && !locked && replies === 1 ? "Tap Object! to cut in." : "");
   if (item.role === "WITNESS" && nextWitness) {
     stage.seat("WITNESS", ...nextWitness);
     nextWitness = null;
@@ -183,6 +236,30 @@ function caption(item) {
   });
 }
 
+/** The caller's own words, as large as everybody else's. */
+function showYou(words) {
+  $("who").textContent = "You";
+  $("who").style.setProperty("--c", "#1d7a41");
+  $("who").hidden = false;
+  const span = document.createElement("span");
+  span.className = "on";
+  span.textContent = words[0].toUpperCase() + words.slice(1);
+  $("words").replaceChildren(span);
+  $("caption").scrollTop = $("caption").scrollHeight;
+}
+
+/** The big button says what it will do now. */
+function button(state = "") {
+  talk.classList.toggle("listening", state === "listening");
+  talk.disabled = state === "thinking" || locked;
+  talk.textContent =
+    state === "listening" ? "Listening..."
+    : state === "thinking" ? (calm ? "One moment" : "Thinking")
+    : locked ? "The judge is ruling"
+    : current ? (calm ? "Speak" : "Object!") : "Talk";
+  talk.classList.toggle("thinking", state === "thinking");
+}
+
 /** Brings the stamp down once the judge has said it. */
 function decide({ role: who, words }) {
   if (who !== "JUDGE" || ruled || calm) return;
@@ -192,7 +269,8 @@ function decide({ role: who, words }) {
     : /\bfind for (the )?(plaintiff|you)\b/i.test(words) ? ["You win!", true]
     : /\bfind\b.*\bnot guilty\b/i.test(words) ? ["Not guilty!", false]
     : /\bfind\b.*\bguilty\b/i.test(words) ? ["You win!", true]
-    : /\bI find for\b|\bcase dismissed\b/i.test(words) ? ["Not guilty!", false] : [];
+    : /\bI find for\b/i.test(words) ? ["Not guilty!", false]
+    : /\bcase dismissed\b/i.test(words) ? ["Dismissed!", false] : [];
   if (!stamp) return;
   ruled = stamp;
   stage.verdict(stamp, happy);
@@ -205,7 +283,8 @@ function hush() {
   current = null;
   line = null;
   window.speechSynthesis?.cancel();
-  sound?.pause();
+  waiting?.stop();
+  gallerySound?.stop();
   quiet();
   if (!cut) return;
   const upTo = `${heard} ${(cut.words ?? "").slice(0, cut.reached ?? 0)}`.trim();
@@ -216,37 +295,39 @@ function hush() {
 // Listening
 
 function listen() {
-  if (over || ears || !Recognition) return setStatus("Your turn. Type your answer below.");
+  if (over || ears || !Recognition) return button(), setStatus("Your turn. Type your answer below.");
   ears = new Recognition();
   ears.lang = navigator.language.startsWith("en") ? navigator.language : "en-US";
   ears.interimResults = true;
   let said = "";
   ears.onresult = (event) => {
     said = [...event.results].map((r) => r[0].transcript).join(" ");
-    setStatus(said);
+    if (said.trim()) showYou(said.trim());
   };
   ears.onerror = (event) => {
     if (event.error === "not-allowed" || event.error === "service-not-allowed") {
       setStatus("The microphone is blocked. Type your answer below.");
+      if (!current) button();
       ears.blocked = true;
     }
   };
   ears.onend = () => {
     const blocked = ears?.blocked;
     ears = null;
-    talk.classList.remove("listening");
-    talk.textContent = "Talk";
-    if (said.trim()) answer(said);
-    else if (!blocked && !current && !over) setStatus("Your turn. Press Talk, or type below.");
+    button();
+    const words = said;
+    said = "";
+    if (words.trim()) answer(words);
+    else if (!blocked && !current && !over) setStatus("I didn't hear you. Tap Talk, or type below.");
   };
   try {
     ears.start();
-    talk.textContent = "Listening...";
-    talk.classList.add("listening");
-    setStatus("Your turn. The court is listening.");
+    button("listening");
+    setStatus("Your turn. Say it out loud.");
   } catch {
     ears = null;
-    setStatus("Your turn. Type your answer below.");
+    button();
+    setStatus("Your turn. Tap Talk, or type below.");
   }
 }
 
@@ -257,13 +338,12 @@ function stopListening() {
     open.onend = null;
     open.abort();
   }
-  talk.textContent = calm ? "Speak" : "Object!";
-  talk.classList.remove("listening");
+  button();
 }
 
 function answer(text) {
   const words = text.trim();
-  if (!words || over) return;
+  if (!words || over || locked) return;
   if (current) object();
   heard = "";
   add("you", "You", words);
@@ -274,7 +354,10 @@ function answer(text) {
       stage.look("DEFENDANT");
     }
   } else stage.look("WIDE");
-  setStatus("The court is thinking");
+  showYou(words);
+  setStatus("");
+  button("thinking");
+  replies += 1;
   send({ type: "prompt", voicePrompt: words, last: true });
 }
 
@@ -294,14 +377,14 @@ function receive(message) {
     role = message.role;
     line = null;
   } else if (message.type === "text") {
-    sound?.preemptible && sound.pause();
+    waiting?.stop();
     line ??= add(role.toLowerCase(), CAST[role].name, "");
     line.textContent = plain(line.textContent + message.token);
     pending += message.token;
     // Speak whole sentences as they arrive, so the wait is short.
     const end = message.last ? pending.length : pending.search(/[.!?]["”']?\s[^.!?]*$/) + 1;
     if (end > 0) {
-      enqueue(pending.slice(0, end));
+      enqueue(pending.slice(0, end), message.interruptible === false);
       pending = pending.slice(end);
     }
     if (message.last) line = null;
@@ -310,13 +393,12 @@ function receive(message) {
     queue.push({ sound: message.source });
     if (!current) next();
   } else if (message.type === "play" && !mute && !calm) {
-    sound = new Audio(message.source);
-    sound.preemptible = true;
-    sound.play().catch(() => {});
+    waiting?.stop();
+    waiting = play(message.source);
   } else if (message.type === "calm") {
     calm = message.on;
     stage.calm(calm);
-    if (current) talk.textContent = calm ? "Speak" : "Object!";
+    if (current) button();
   } else if (message.type === "ruling") {
     $("card").href = `/ruling?id=${message.id}`;
     $("card").hidden = false;
@@ -326,56 +408,86 @@ function receive(message) {
   }
 }
 
-function finish() {
+const ENDINGS = {
+  "You win!": "You won!",
+  "Not guilty!": "You lost.",
+  "Dismissed!": "Case dismissed.",
+  "Overturned!": "You won the appeal!",
+  "Ruling stands!": "You lost the appeal.",
+};
+
+function finish(title = "", after = "") {
   over = true;
   stopListening();
   socket?.close(1000);
-  setStatus("Court is adjourned.");
+  awake?.release?.().catch(() => {});
   quiet();
-  $("controls").hidden = $("caption").hidden = true;
+  stage.look("WIDE");
+  $("controls").hidden = $("caption").hidden = $("status").hidden = true;
   $("final").hidden = false;
-  $("outcome").textContent = calm ? "Take care of yourself." : $("card").hidden ? "That's all for today." : "It's official.";
+  const official = !$("card").hidden;
+  $("outcome").textContent = title || (calm ? "Take care of yourself." : (ENDINGS[ruled] ?? (official ? "The judge has ruled." : "No ruling today.")));
+  $("after").textContent = after || (official ? "The clerk has typed it all up." : !calm && ruled === "Dismissed!" ? "The court never heard you. Speak up, or type your answer." : "");
+  if (calm) $("again").textContent = "Back to the start";
+  if (title || (!official && ruled === "Dismissed!" && !calm)) {
+    $("again").textContent = "Try again";
+    $("again").href = location.href;
+  }
 }
+
+// A phone that goes to sleep would end the trial.
+let awake = null;
+async function stayAwake() {
+  if (over || document.hidden) return;
+  awake = await navigator.wakeLock?.request("screen").catch(() => null);
+}
+document.addEventListener("visibilitychange", stayAwake);
 
 $("start").onclick = () => {
   // Phones only allow speech that begins with a tap.
   if (window.speechSynthesis) speechSynthesis.speak(new SpeechSynthesisUtterance(" "));
+  unlock();
   over = false;
+  stayAwake();
   document.body.classList.add("playing");
   $("lobby").classList.add("gone");
   $("lobby").inert = true;
   stage.open();
   const suing = asked.get("sue")?.trim().slice(0, 80);
   if (suing) {
-    $("text").value = `I'm suing ${suing}`;
     stage.seat("DEFENDANT", detect(suing) ?? "box", `sue ${suing}`);
   }
-  setStatus("Entering the court");
+  button("thinking");
+  talk.textContent = "All rise";
   socket = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/practice${location.search}`);
   socket.onmessage = (event) => receive(JSON.parse(event.data));
   socket.onclose = (event) => {
     if (over) return;
-    finish();
-    setStatus(event.code === 1013 ? event.reason : "The line dropped. Please try again.");
+    if (event.code === 1013) finish("The court is full.", "Please try again a little later.");
+    else finish("The line dropped.", "That was us or the network, not your case.");
   };
 };
 
 talk.onclick = () => {
   if (ears) return ears.stop();
+  if (locked) return;
   if (current) object();
   listen();
 };
 $("form").onsubmit = (event) => {
   event.preventDefault();
   const box = $("text");
-  if (!box.value.trim()) return;
+  if (!box.value.trim() || locked) return;
   stopListening();
   answer(box.value);
   box.value = "";
 };
 $("mute").onchange = (event) => {
   mute = event.target.checked;
-  if (mute) window.speechSynthesis?.cancel();
+  if (!mute) return;
+  window.speechSynthesis?.cancel();
+  waiting?.stop();
+  gallerySound?.stop();
 };
 $("history").onclick = () => {
   $("record").hidden = false;
@@ -391,5 +503,5 @@ addEventListener("keydown", (event) => {
   // The space bar is a second Object button, except where it already means something.
   if (event.code !== "Space" || over || event.repeat || event.target.closest("input,button,a,#record")) return;
   event.preventDefault();
-  talk.click();
+  if (!talk.disabled) talk.click();
 });
