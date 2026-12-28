@@ -63,6 +63,7 @@ type Timing = {
   settleMs: number;
   firstWordMs: number;
   maxCallMs: number;
+  maxCareMs: number;
   /** How long to think before the papers rustle, and before somebody speaks. */
   rustleMs: number;
   stallMs: number;
@@ -79,6 +80,8 @@ const MAX_CARE_STATEMENTS = 200;
 const MAX_STATEMENT_CHARS = 1_500;
 /** At one check every half a minute, this is about a quarter of an hour without a word. */
 const MAX_CARE_SILENCES = 30;
+/** Long enough for anybody, but a place in the court cannot be held for ever. */
+const MAX_CARE_MS = 60 * 60_000;
 
 const TIMING: Timing = {
   msPerChar: 65,
@@ -87,6 +90,7 @@ const TIMING: Timing = {
   settleMs: 1_200,
   firstWordMs: 10_000,
   maxCallMs: 8 * 60_000,
+  maxCareMs: MAX_CARE_MS,
   rustleMs: 900,
   stallMs: 3_000,
   answerMs: 7_000,
@@ -136,6 +140,7 @@ export class CourtCall {
   #lastStop = 0;
   #waiting: NodeJS.Timeout | null = null;
   #limit: NodeJS.Timeout;
+  #began = Date.now();
 
   constructor(options: CallOptions) {
     this.#options = options;
@@ -146,9 +151,15 @@ export class CourtCall {
     this.#send = options.send;
     this.#suing = options.suing ?? "";
     this.#timing = { ...TIMING, ...options.timing };
-    this.#limit = setTimeout(() => {
-      if (!this.trial.care && !this.#closing) this.#close(MISTRIAL);
-    }, this.#timing.maxCallMs);
+    this.#limit = setTimeout(() => this.#overtime(), this.#timing.maxCallMs);
+  }
+
+  /** A trial has a time limit. Somebody in distress has a far longer one, until the trial goes on. */
+  #overtime(): void {
+    if (this.#closing) return;
+    if (!this.trial.care) return this.#close(MISTRIAL);
+    if (Date.now() - this.#began > this.#timing.maxCareMs) return this.#close(CARE_LIMIT);
+    this.#limit = setTimeout(() => this.#overtime(), Math.min(60_000, this.#timing.maxCallMs));
   }
 
   /** True once the verdict has begun. From then on nobody can interrupt. */
@@ -270,12 +281,19 @@ export class CourtCall {
   // The conversation
 
   async #respond(said: string): Promise<void> {
+    const serious = soundsSerious(said);
     if (this.#asking) {
       this.#asking = false;
-      if (!soundsSerious(said)) return this.#remember(agrees(said));
+      if (!serious) return this.#remember(agrees(said));
       this.#closing = false;
     }
-    const forget = Boolean(this.#options.onForget) && asksToBeForgotten(said);
+    let forget = Boolean(this.#options.onForget) && asksToBeForgotten(said);
+    // They are forgotten either way, but the answer has to be to the serious part.
+    if (forget && serious) {
+      this.#options.onForget!();
+      this.#forgotten = true;
+      forget = false;
+    }
     if (this.#closing) {
       if (forget && !this.#forgotten) {
         this.#forgotten = true;
@@ -285,14 +303,14 @@ export class CourtCall {
         return;
       }
       // Even a verdict stops for this.
-      if (this.trial.care || !soundsSerious(said)) return;
+      if (this.trial.care || !serious) return;
       this.#closing = false;
     }
     this.#stopWaiting();
     this.#nudges = 0;
     this.#careSilences = 0;
     this.#statements += 1;
-    if (!this.trial.care && this.#statements > MAX_STATEMENTS && !soundsSerious(said)) return this.#close(MISTRIAL);
+    if (!this.trial.care && this.#statements > MAX_STATEMENTS && !serious) return this.#close(MISTRIAL);
 
     if (forget) {
       this.#generation?.abort();
@@ -439,7 +457,12 @@ export class CourtCall {
         if (event.kind === "directive") {
           if (event.name === "HOLD") stay = this.trial.hold();
           else this.trial.care = event.name === "CARE";
-          if (this.trial.care) this.#cared = true;
+          if (this.trial.care) {
+            this.#cared = true;
+            // Even half-way through a verdict, this is no longer a comedy.
+            this.#closing = false;
+            this.#interruptible = true;
+          }
           if (event.name !== "HOLD") stay = true;
         } else if (event.kind === "note") {
           turn.note = (turn.note ?? "") + event.text;
@@ -681,6 +704,10 @@ const CARE_GOODBYE: Line[] = [
   { role: "CLERK", text: "I haven't heard you for a while, so I'm going to let you go. If you need somebody, you can find a free helpline for your country at find a helpline dot com. Take care of yourself." },
 ];
 
+const CARE_LIMIT: Line[] = [
+  { role: "CLERK", text: "I'm so sorry, but this line has to close now. You don't have to go through this alone. You can find a free helpline for your country at find a helpline dot com, and if you are in danger, please call your local emergency number. Take care of yourself." },
+];
+
 const CARE_FALLBACK: Line[] = [
   {
     role: "CLERK",
@@ -717,7 +744,7 @@ export function trimToHeard(spoken: Segment[], heard: string): { spoken: Segment
   return { spoken, cutOff: last };
 }
 
-const TAG = /\[[^\]]*\]/g;
+const TAG = /\[[^\[\]]*\]/g;
 
 function letters(text: string): string {
   return text.replace(TAG, "").toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");

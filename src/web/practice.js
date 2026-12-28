@@ -52,8 +52,12 @@ function stillTalking(words) {
   mentioned = Date.now();
   send({ type: "prompt", voicePrompt: "...", last: false });
 }
+/** The court has more to say, even if it has gone quiet. */
+let working = false;
+/** The first words of the verdict have arrived. */
+let deciding = false;
 /** Once the verdict has been written, talking over it would lose it. */
-const ruling = () => locked || queue.some((item) => item.final);
+const ruling = () => locked || deciding || queue.some((item) => item.final);
 const plain = (text) => text.replace(/\[[^\]]*\]/g, " ").replace(/\bA I\b/g, "AI").replace(/\s+/g, " ");
 
 function add(kind, name, text) {
@@ -134,7 +138,7 @@ function fit() {
   const view = window.visualViewport;
   if (view && document.activeElement !== $("text")) tall = Math.min(tall, view.height * view.scale);
   // In case Chrome on an iPhone admits to nothing: measured, its bars and the clock take this much.
-  if (/CriOS/.test(navigator.userAgent) && screen.height >= 812 && innerHeight > innerWidth) tall = Math.min(tall, screen.height - 182);
+  if (/iPhone.*CriOS/.test(navigator.userAgent) && screen.height >= 812 && innerHeight > innerWidth) tall = Math.min(tall, screen.height - 182);
   const court = document.querySelector(".court");
   court.style.setProperty("--tall", `${Math.round(tall)}px`);
   court.classList.toggle("snug", tall <= 720 && innerWidth < 600);
@@ -177,12 +181,21 @@ function next() {
       if (over) return finish();
       // After the last word, all that is left is for the court to close.
       if (locked) return (talk.textContent = "Court is adjourned");
+      if (deciding) return button();
+      if (working) {
+        // That was only something to fill the wait, so it is not the caller's turn yet.
+        setStatus("");
+        button("thinking");
+        return expectReply();
+      }
       listen();
     }
     return;
   }
-  clearTimeout(stuck);
+  expected();
   if (!current) {
+    // The court spoke while they were part-way through an answer. What they said still counts.
+    if (ears?.said && !item.final && !ruling()) return cutIn(ears.said);
     stopListening();
     send({ type: "info", name: "agentSpeaking", value: "on" });
   }
@@ -234,6 +247,7 @@ function next() {
     let lit = shown;
     while (spans[lit] && spans[lit].at <= at) spans[lit++].className = "on";
     item.shown = lit;
+    item.lit = spans[lit]?.at ?? item.words.length;
     if (lit > shown) follow(spans[lit - 1]);
   }, 85);
   if (mute || !window.speechSynthesis) return setTimeout(finished, readingTime);
@@ -329,19 +343,41 @@ function hush() {
   gallerySound?.stop();
   quiet();
   if (!cut) return;
-  const upTo = `${heard} ${(cut.words ?? "").slice(0, cut.reached ?? 0)}`.trim();
+  const upTo = `${heard} ${(cut.words ?? "").slice(0, cut.reached ?? cut.lit ?? 0)}`.trim();
   if (court && !over) unanswered += 1;
   send({ type: "interrupt", utteranceUntilInterrupt: upTo });
   send({ type: "info", name: "agentSpeaking", value: "off" });
 }
 
+/** Gives way to words the caller has already said. */
+function cutIn(words) {
+  stopListening();
+  queue = [];
+  pending = "";
+  line = null;
+  unanswered += 1;
+  send({ type: "interrupt", utteranceUntilInterrupt: "" });
+  answer(words);
+}
+
 // Listening
+
+// Apple does not hear other kinds of English, and says so by failing.
+const APPLE = /^en-(US|GB|AU|CA|IN|IE|NZ|SG|ZA|PH)$/i;
+let safeLanguage = false;
+const TROUBLE = {
+  "audio-capture": "No microphone was found. Type your answer below.",
+  network: "The signal is too weak to hear you. Try again, or type below.",
+  "language-not-supported": "Sorry, tap Talk and say that again.",
+};
 
 /** Google knows Nigerian English, but only listens for it if asked. Apple does not have it. */
 function accent() {
+  if (safeLanguage) return "en-US";
   const lagos = Intl.DateTimeFormat().resolvedOptions().timeZone === "Africa/Lagos";
   if (lagos && /Android/.test(navigator.userAgent)) return "en-NG";
-  return navigator.language.startsWith("en") ? navigator.language : "en-US";
+  if (!navigator.language.startsWith("en")) return "en-US";
+  return /iPhone|iPad|Macintosh/.test(navigator.userAgent) && !APPLE.test(navigator.language) ? "en-GB" : navigator.language;
 }
 
 function listen() {
@@ -352,10 +388,14 @@ function listen() {
   let said = "";
   ears.onresult = (event) => {
     said = [...event.results].map((r) => r[0].transcript).join(" ");
+    if (ears) ears.said = said.trim();
     if (said.trim()) showYou(said.trim());
     stillTalking(said);
   };
+  let trouble = "";
   ears.onerror = (event) => {
+    trouble = TROUBLE[event.error] ?? "";
+    if (event.error === "language-not-supported") safeLanguage = true;
     if (event.error === "not-allowed" || event.error === "service-not-allowed") {
       setStatus("The microphone is blocked. Type your answer below.");
       if (!current) button();
@@ -369,7 +409,7 @@ function listen() {
     const words = said;
     said = "";
     if (words.trim()) answer(words);
-    else if (!blocked && !current && !over) setStatus("I didn't hear you. Tap Talk, or type below.");
+    else if (!blocked && !current && !over) setStatus(trouble || "I didn't hear you. Tap Talk, or type below.");
   };
   try {
     // Words said before the microphone is open are lost, so only ask once it is.
@@ -421,13 +461,19 @@ function answer(text) {
 }
 
 /** The court always answers well inside this time. If it has not, give the caller their turn back. */
-let stuck;
-function expectReply() {
+let stuck = null;
+function expected() {
   clearTimeout(stuck);
+  stuck = null;
+}
+function expectReply() {
+  expected();
   stuck = setTimeout(() => {
+    stuck = null;
     if (over || current) return;
-    if (!court.settled()) return expectReply();
+    if (!court.settled() || deciding) return expectReply();
     unanswered = 0;
+    working = false;
     for (const one of held.splice(0)) receive(one);
     if (current || ears) return;
     listen();
@@ -448,7 +494,9 @@ function setStatus(text) {
 
 function receive(message) {
   if (message.type === "interrupted") {
-    if (--unanswered > 0) return;
+    unanswered = Math.max(0, unanswered - 1);
+    if (unanswered) return;
+    working = false;
     const late = held;
     held = [];
     // Speech that was already on its way counts for nothing, unless it was the verdict.
@@ -460,6 +508,12 @@ function receive(message) {
     line = null;
     pending = "";
   } else if (message.type === "text") {
+    working = false;
+    // Only the verdict and what follows it cannot be interrupted.
+    if (deciding !== (message.interruptible === false)) {
+      deciding = !deciding;
+      if (current) button();
+    }
     waiting?.stop();
     line ??= add(role.toLowerCase(), CAST[role].name, "");
     line.textContent = plain(line.textContent + message.token);
@@ -475,7 +529,9 @@ function receive(message) {
     // These wait their turn, so that they land after the words before them.
     queue.push({ sound: message.source });
     if (!current) next();
-  } else if (message.type === "play" && !mute && !calm) {
+  } else if (message.type === "play") {
+    working = true;
+    if (mute || calm) return;
     waiting?.stop();
     waiting = play(message.source);
   } else if (message.type === "calm") {
@@ -502,7 +558,7 @@ const ENDINGS = {
 function finish(title = "", after = "") {
   over = true;
   stopListening();
-  clearTimeout(stuck);
+  expected();
   court?.close();
   awake?.release?.().catch(() => {});
   quiet();
@@ -562,17 +618,27 @@ $("start").onclick = () => {
 };
 
 const BAD_SIGNAL = "Weak signal. Reconnecting...";
+let before = "";
 function badSignal(on) {
-  if (on) setStatus(BAD_SIGNAL);
-  else if (status.textContent === BAD_SIGNAL) setStatus("");
+  if (on) {
+    if (status.textContent !== BAD_SIGNAL) before = status.textContent;
+    return setStatus(BAD_SIGNAL);
+  }
+  if (status.textContent === BAD_SIGNAL) setStatus(before);
+  // Their answer has only just got through, so the wait starts again.
+  if (stuck) expectReply();
 }
 
 function lost(code) {
   if (over) return;
+  // The whole verdict is already here, so nothing is lost. Let it be heard to the end.
+  if (!$("card").hidden) {
+    over = true;
+    if (!current) finish();
+    return;
+  }
   hush();
-  // The case was decided before the line went, so nothing is lost.
-  if (ruled && !$("card").hidden) finish();
-  else if (code === 1013) finish("The court is full.", "Please try again a little later.");
+  if (code === 1013) finish("The court is full.", "Please try again a little later.");
   else finish("The line dropped.", "That was us or the network, not your case.");
 }
 

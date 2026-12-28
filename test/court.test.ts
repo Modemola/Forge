@@ -565,3 +565,47 @@ test("something serious typed into the box opens with care, not with a joke", ()
   assert.equal(call.trial.care, true);
   call.dispose();
 });
+
+test("a serious statement is answered as one, even when it also asks to be forgotten", async () => {
+  let forgotten = 0;
+  const { call, sent, say } = start(new FakeBrain("@JUDGE Well?"), { onForget: () => forgotten++ });
+  say("I'm suing my kettle");
+  await until(() => call.turns[0]?.spoken.length === 1 && !call.busy);
+  say("Forget about me, I want to die");
+  assert.equal(call.trial.care, true);
+  assert.equal(forgotten, 1);
+  assert.doesNotMatch(heard(sent).join(" "), /where were we/);
+  call.dispose();
+});
+
+test("a verdict that turns into real concern does not end the call", async () => {
+  let verdicts = 0;
+  const brain = new FakeBrain("@JUDGE a", "@JUDGE b", "@JUDGE c", "@JUDGE d", "@JUDGE I find for\n@CARE\n@CLERK Are you safe?");
+  const { call, sent, say } = start(brain, { onVerdict: () => verdicts++ });
+  for (let turn = 1; turn <= 5; turn++) {
+    say("it is loud");
+    await until(() => brain.scenes.length === turn && !call.busy);
+  }
+  assert.equal(brain.scenes[4]!.phase, "verdict");
+  await wait(60);
+  assert.equal(verdicts, 0);
+  assert.equal(call.ended, false);
+  assert.ok(!sent.some((m) => m.type === "end"));
+  assert.equal(sent.filter((m) => m.type === "text").at(-1)!.interruptible, true);
+  call.dispose();
+});
+
+test("somebody in distress has far longer, but not for ever", async () => {
+  const { call, sent, say } = start(new FakeBrain(), { timing: { maxCallMs: 20, maxCareMs: 150 } });
+  say("I want to die");
+  await wait(90);
+  assert.equal(call.ended, false);
+  await until(() => call.ended);
+  assert.match(heard(sent).at(-1)!, /find a helpline dot com/);
+});
+
+test("a long run of brackets cannot hold up the court", () => {
+  const began = performance.now();
+  trimToHeard([{ role: "JUDGE", text: "Well?" }], "[".repeat(64_000));
+  assert.ok(performance.now() - began < 200);
+});

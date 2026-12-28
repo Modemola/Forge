@@ -26,3 +26,11 @@ test("characters who must share a voice are told apart by pitch", () => {
 test("a device with no voices still gets a cast", () => {
   assert.deepEqual(Object.values(castVoices([])).map((part: any) => part.voice), [null, null, null, null]);
 });
+
+test("the better recording of a voice is not a second person", () => {
+  const cast = castVoices(voices("Daniel", "Daniel (Enhanced)", "Samantha", "Samantha (Enhanced)", "Karen"));
+  const people = names(cast).map((name) => name.replace(" (Enhanced)", ""));
+  assert.equal(new Set(people).size, 3, "three people for four parts");
+  const [clerk, defendant] = Object.values(castVoices(voices("Samantha", "Samantha (Enhanced)"))).slice(1) as any[];
+  assert.ok(Math.abs(clerk.pitch - defendant.pitch) > 0.1);
+});

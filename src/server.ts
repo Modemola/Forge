@@ -41,6 +41,13 @@ const PRACTICE_PER_VISITOR = 15;
 const PING_MS = 30_000;
 /** How long a browser trial waits for somebody whose connection dropped. */
 const HOLD_MS = 60_000;
+/** A page sends a message or two a second. Many more than that is somebody trying to break the court. */
+const MESSAGES_PER_SECOND = 30;
+const MESSAGE_BURST = 150;
+/** All that one trial can say, which is several times more than the longest one has. */
+const MAX_SAID_CHARS = 4_000_000;
+/** The same pace of speech that the call uses. */
+const MS_PER_CHAR = 65;
 /** Long enough for the page to hear that the trial is over and hang up first. */
 const LINGER_MS = 5_000;
 const ROLE_OF = new Map(Object.entries(VOICES).map(([role, voice]) => [voice, role as Role]));
@@ -68,7 +75,8 @@ export function createCourt(config: ServerConfig) {
   const desks = new Map<string, { join: (ws: WebSocket, after: number) => void }>();
   /** Which socket each call is using. After a reconnection, the old one no longer matters. */
   const lines = new WeakMap<CourtCall, WebSocket>();
-  const reconnects = new Map<string, NodeJS.Timeout>();
+  /** Phone calls whose line dropped, with whatever was said to nobody in the meantime. */
+  const reconnects = new Map<string, { call: CourtCall; missed: Outbound[]; timer: NodeJS.Timeout }>();
   /** Rulings still being written, each with a way to file something if we have to stop. */
   const unfinished = new Map<string, { done: Promise<unknown>; giveUp: () => Promise<unknown> }>();
   const full = () => live.size + starting >= config.maxCalls;
@@ -202,8 +210,12 @@ export function createCourt(config: ServerConfig) {
     const id = randomBytes(12).toString("hex");
     /** Everything said so far. A page that lost its connection asks for the part it missed. */
     const said: string[] = [];
+    let size = 0;
     let heard = 0;
+    let allowance = MESSAGE_BURST;
+    let counted = Date.now();
     let line = ws;
+    let trial: CourtCall | null = null;
     let there = true;
     let holding: NodeJS.Timeout | undefined;
     let giveUp: NodeJS.Timeout | undefined;
@@ -214,7 +226,9 @@ export function createCourt(config: ServerConfig) {
     const tell = (message: object) => {
       const text = JSON.stringify({ ...message, n: said.length + 1 });
       said.push(text);
+      size += text.length;
       pass(text);
+      if (size > MAX_SAID_CHARS) expel();
     };
     // A phone that loses its signal says nothing, and would keep its place for a long time.
     const pings = setInterval(() => {
@@ -232,6 +246,10 @@ export function createCourt(config: ServerConfig) {
       else visitors.delete(from);
       started.then((call) => call.dispose()).catch(() => {});
     };
+    const expel = () => {
+      line.close(1008);
+      leave();
+    };
     const join = (next: WebSocket, after: number) => {
       const old = line;
       line = next;
@@ -241,17 +259,25 @@ export function createCourt(config: ServerConfig) {
       if (old !== next) old.terminate();
       pass(JSON.stringify({ type: "line", id, heard }));
       for (const text of said.slice(after)) pass(text);
+      if (trial?.ended) setTimeout(() => next.close(1000), LINGER_MS).unref();
       next.on("pong", () => (there = true));
       next.on("message", (data) => {
         const message = understand(data);
-        if (!message || line !== next) return;
+        if (line !== next || !desks.has(id)) return;
+        const now = Date.now();
+        allowance = Math.min(MESSAGE_BURST, allowance + ((now - counted) / 1_000) * MESSAGES_PER_SECOND) - 1;
+        counted = now;
+        if (allowance < 0) return expel();
+        // Only Twilio reports errors. From a page, it would be a way to write in our logs.
+        if (!message || message.type === "error") return;
         if (Number.isSafeInteger(message.n)) {
           const repeated = message.n! <= heard;
           heard = Math.max(heard, message.n!);
           pass(JSON.stringify({ type: "heard", upTo: heard }));
           if (repeated) return;
         }
-        if (message.voicePrompt) message.voicePrompt = message.voicePrompt.slice(0, 600);
+        if (message.voicePrompt) message.voicePrompt = message.voicePrompt.slice(0, 1_500);
+        if (message.utteranceUntilInterrupt) message.utteranceUntilInterrupt = message.utteranceUntilInterrupt.slice(0, 4_000);
         started.then((call) => {
           const honoured = !call.closing;
           call.handle(message);
@@ -271,7 +297,6 @@ export function createCourt(config: ServerConfig) {
       });
     };
 
-    let trial: CourtCall | null = null;
     let calm = false;
     const send = (message: Outbound) => {
       // When a caller says something serious, the page stops performing too.
@@ -289,6 +314,7 @@ export function createCourt(config: ServerConfig) {
     started.catch((error) => {
       console.error("Could not start practice:", error);
       line.close(1011);
+      leave();
     });
   }
 
@@ -307,15 +333,19 @@ export function createCourt(config: ServerConfig) {
       if (begun || !message.sessionId) return;
       begun = true;
       sessionId = message.sessionId;
-      const existing = live.get(sessionId);
-      if (existing && !existing.ended) {
-        clearTimeout(reconnects.get(sessionId));
+      const dropped = reconnects.get(sessionId);
+      const existing = dropped?.call ?? live.get(sessionId);
+      if (existing && (dropped || !existing.ended)) {
+        clearTimeout(dropped?.timer);
         reconnects.delete(sessionId);
         call = existing;
         lines.set(call, ws);
-        call.attach(send);
+        catchUp(send, dropped?.missed ?? []);
+        if (!call.ended) call.attach(send);
         return;
       }
+      // Several people may have been let in before the first of them got this far.
+      if (full()) return catchUp(send, [{ type: "text", token: BUSY, last: true, interruptible: false }, { type: "end" }]);
       void begin(sessionId, message.from ?? "", send).then((started) => {
         call = started;
         lines.set(call, ws);
@@ -333,14 +363,26 @@ export function createCourt(config: ServerConfig) {
       const dropped = code !== undefined && [1001, 1006, 1011, 1012, 1013].includes(code);
       if (!dropped || current.ended) return finish();
       // Twilio may reconnect after a drop, so keep the trial open briefly.
-      current.attach(() => {});
-      reconnects.set(sessionId, setTimeout(() => {
+      const missed: Outbound[] = [];
+      current.attach((message) => missed.push(message));
+      const timer = setTimeout(() => {
         reconnects.delete(sessionId);
         finish();
-      }, RECONNECT_MS));
+      }, RECONNECT_MS);
+      reconnects.set(sessionId, { call: current, missed, timer });
     };
     ws.on("close", (code) => hangUp(code));
     ws.on("error", (error) => console.warn("Socket error:", error.message));
+  }
+
+  /** Says what the caller missed, and leaves time to hear it before the call ends. */
+  function catchUp(send: (message: Outbound) => void, missed: Outbound[]): void {
+    let chars = 0;
+    for (const message of missed) {
+      if (message.type === "end") setTimeout(() => send(message), chars * MS_PER_CHAR + 1_000).unref();
+      else send(message);
+      if (message.type === "text") chars += message.token.length;
+    }
   }
 
   /** Keeps a place for the trial from the moment it is asked for. */
@@ -358,6 +400,7 @@ export function createCourt(config: ServerConfig) {
     const [id, memory] = await Promise.all([store.reserve(), key ? memories!.get(key) : null]);
     let ruling: Promise<Ruling> | null = null;
     let written = false;
+    let finished: Ruling | null = null;
     let forgotten = false;
     let filing: Promise<unknown> = Promise.resolve();
     const findCase = async (wanted: string) => {
@@ -372,13 +415,16 @@ export function createCourt(config: ServerConfig) {
       farewell: onDecided ? BROWSER_FAREWELL : farewell(id, publicHost),
       ...(onDecided && { opening: browserOpening(suing), suing: appealing ? "" : suing }),
       soundUrl: (sound) => `${onDecided ? "" : `https://${publicHost}`}/sounds/${sound}.wav`,
-      onVerdict: (turns, appeal) => {
+      onVerdict: (live, appeal) => {
         onDecided?.(id);
+        // Whatever is said from here on is not part of the case, and never goes on the card.
+        const turns = structuredClone(live);
+        const announced = spokenWinner(turns, appeal);
         const blank = sealed(turns, appeal);
         ruling = config.judgeRuling(turns, appeal).then((card) => {
           written = true;
           // The card must agree with what everybody heard.
-          return { ...card, winner: spokenWinner(turns, appeal) ?? card.winner };
+          return (finished = { ...card, winner: announced ?? card.winner });
         }).catch((error) => {
           console.error("Ruling failed:", error instanceof Error ? error.message : error);
           return blank;
@@ -387,7 +433,7 @@ export function createCourt(config: ServerConfig) {
           .then((card) => store.save(id, card, appeal))
           .catch((error) => console.error("Could not save the ruling:", error))
           .finally(() => unfinished.delete(id));
-        unfinished.set(id, { done, giveUp: () => store.save(id, blank, appeal) });
+        unfinished.set(id, { done, giveUp: () => store.save(id, finished ?? blank, appeal) });
       },
       ...(memory && { memory }),
       ...(key && {

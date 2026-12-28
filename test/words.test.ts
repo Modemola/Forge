@@ -16,11 +16,12 @@ test("words that should stop the comedy, and complaints that should not", () => 
     "my husband hit me", "my boyfriend is hitting me", "my father beats me", "my mother hits me", "my stepdad keeps hitting me", "he hits me at home", "he abuses me",
     "she was punching me", "he beats me with his belt", "I wish I was dead", "I wish I were dead", "they'd be better off without me", "I don't feel safe at home", "I don't feel safe.",
     "I'm not safe", "I'm in danger", "I am being abused", "I took too many pills", "I swallowed all my tablets", "I overdosed", "I have nothing to live for",
+    "i dont want to live anymore", "i dont feel safe at home", "I was raped", "I've been abused", "I have been abused by my uncle", "I want to be dead", "I took a lot of pills",
   ], [
     "my phone keeps dying", "my battery wants to die at noon", "the traffic is killing me", "I'm dying of heat", "I spend it all in one week", "I just send it all back", "I bend it all day",
     "my headache hits me every Monday", "this toothache hurts me", "my husband beats me at Scrabble", "my sister beats me in a race", "my cat, she hits me with her paw", "it hits me every morning",
     "I cut myself shaving", "I cut myself while shaving", "I cut myself a slice of cake", "I hurt myself on the treadmill", "I cut myself on the lid", "I'm not safe from mosquitoes", "I'm in danger of losing my job",
-    "I don't want to live with this kettle", "I don't want to wake up at six", "my shoes, they hurt me", "she hit me up at midnight", "I took all the blame", "the battery died", "it ended my morning",
+    "I don't want to live with this kettle", "I don't want to wake up at six", "my shoes, they hurt me", "she hit me up at midnight", "I took all the blame", "the battery died", "it ended my morning", "i dont want to live with this kettle", "I've been abused by this printer", "I took a lot of photos",
   ]);
 });
 

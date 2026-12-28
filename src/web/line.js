@@ -3,7 +3,11 @@
 // send, the court confirms what it hears, and whatever is missing is sent again.
 
 const PATIENCE_MS = 5_000;
-const TRIES = 10;
+/** The first time, there is no trial to lose yet, so it can take longer. */
+const FIRST_MS = 15_000;
+const QUIET_MS = 4_000;
+/** The court keeps a trial this long. */
+const HOLD_MS = 60_000;
 /** Our own endings: finished, full, and a trial the court no longer has. */
 const FINAL = [1000, 1013, 4404];
 
@@ -17,10 +21,12 @@ export function openLine(url, { receive, lost, waiting }) {
   let tries = 0;
   let over = false;
   let connecting;
+  let lostAt = 0;
+  let lastWord = 0;
 
   function connect() {
     const mine = (socket = new WebSocket(id ? `${url}${url.includes("?") ? "&" : "?"}line=${id}&after=${got}` : url));
-    if (id) connecting = setTimeout(() => again(), PATIENCE_MS);
+    connecting = id ? setTimeout(again, PATIENCE_MS) : setTimeout(() => stop(1006), FIRST_MS);
     mine.onopen = () => {
       // The first time, the court has nothing to catch up on.
       if (mine === socket && !id) resend();
@@ -28,11 +34,12 @@ export function openLine(url, { receive, lost, waiting }) {
     mine.onmessage = (event) => {
       if (mine !== socket || over) return;
       const message = JSON.parse(event.data);
+      clearTimeout(connecting);
+      lastWord = Date.now();
       if (message.type === "line") {
-        clearTimeout(connecting);
         const back = Boolean(id);
         id = message.id;
-        tries = 0;
+        tries = lostAt = 0;
         heard(message.heard);
         if (back) {
           resend();
@@ -68,7 +75,9 @@ export function openLine(url, { receive, lost, waiting }) {
     ready = false;
     // Not a goodbye, in case the court can still hear it.
     old?.close(4000);
-    if (++tries > TRIES) return stop(1006);
+    lostAt ||= Date.now();
+    tries += 1;
+    if (Date.now() - lostAt > HOLD_MS) return stop(1006);
     waiting(true);
     connecting = setTimeout(connect, tries === 1 ? 0 : Math.min(500 * tries, 3_000));
   }
@@ -81,6 +90,7 @@ export function openLine(url, { receive, lost, waiting }) {
   function close() {
     over = true;
     clearInterval(watch);
+    removeEventListener("online", hurry);
     clearTimeout(connecting);
     socket?.close(1000);
   }
@@ -94,8 +104,19 @@ export function openLine(url, { receive, lost, waiting }) {
   }
 
   const check = () => {
-    if (id && ready && unheard.length && Date.now() - unheard[0].at > PATIENCE_MS) again();
+    if (!id || !ready) return;
+    const now = Date.now();
+    if (unheard.length) return now - unheard[0].at > PATIENCE_MS && again();
+    // The only way to find out that a line is dead is to say something on it.
+    if (now - lastWord > QUIET_MS) send({ type: "info", name: "here" });
   };
+  /** The phone says it has a network again, so there is no need to wait for the next try. */
+  const hurry = () => {
+    if (over || !lostAt || socket) return;
+    clearTimeout(connecting);
+    connect();
+  };
+  addEventListener("online", hurry);
   const watch = setInterval(check, 1_000);
   connect();
   /** `settled` is true once the court has everything we sent. */

@@ -126,7 +126,7 @@ const CARE_PATTERN = new RegExp(
     "kill(?:ing)? my ?self",
     "(?:end|ending|take|taking) my (?:own )?life",
     "end(?:ing)? it all",
-    "(?:want(?:ed)? to|wanna|wan) die",
+    "(?:want(?:ed)? to|wanna|wan) (?:die|be dead)",
     "wish(?:ed)? i (?:was|were) (?:dead|never born)",
     "better off (?:dead|without me)",
     "(?:no reason|nothing) to live(?: for)?",
@@ -139,17 +139,20 @@ const CARE_PATTERN = new RegExp(
     `(?:he|she|${PEOPLE}) (?:is |was |keeps? |has been |has |always |sometimes |just |once |used to )*(?:hits?|hitting|beats?|beating|beaten|hurts?|hurting|slaps?|slapped|slapping|punch(?:es|ed|ing)|kicks?|kicked|kicking|chok(?:es|ed|ing)|abus(?:es|ed|ing)|threatens?|threatened|threatening) me(?! (?:up|to|at (?!home|night)|in (?:a|an|the (?:race|game|queue)|chess|scrabble|fifa|cards)|with (?:her|his|their|its) (?:paws?|tail|wings?))\\b)`,
     "they (?:hits?|beats?) me(?! (?:up|to|at (?!home|night))\\b)",
     "(?:raped|molested) me",
+    "(?:was|been|got|being) (?:raped|molested|sexually (?:abused|assaulted))",
+    `(?:i'?ve|i have) been abused(?! by (?:this|that|the|an?|my (?!(?:${PEOPLE})\\b))\\b)`,
     "(?:i'?m|i am) not safe(?! (?:from|around|near|on)\\b)",
     "(?:don't|do not|never) feel safe(?= at home| in my| with (?:him|her|them)\\b|\\W*$|[.,!?])",
     "(?:i'?m|i am) (?:in danger(?! of)|being (?:abused|beaten))",
     "overdos(?:e|ed|ing)",
-    "(?:took|taken|swallowed) (?:too many|all|a (?:whole )?bottle of)(?: of)?(?: my| the)? (?:sleeping )?(?:pills?|tablets?|medicines?|medication)",
+    "(?:took|taken|swallowed) (?:too many|all|(?:a lot|lots|loads) of|a (?:whole )?bottle of)(?: of)?(?: my| the)? (?:sleeping )?(?:pills?|tablets?|medicines?|medication)",
   ].join("|") + ")(?!\\w)",
   "i",
 );
 
 export function soundsSerious(text: string): boolean {
-  return CARE_PATTERN.test(text.replace(/[’‘]/g, "'"));
+  // People typing on a phone leave the apostrophe out.
+  return CARE_PATTERN.test(text.replace(/[’‘]/g, "'").replace(/\bdont\b/gi, "don't"));
 }
 
 export const SYSTEM_PROMPT = `You write and perform every voice in Sue Anything, a live comedy court that people phone. The caller is the plaintiff. They sue a thing (an alarm clock, Mondays, their knee), and that thing takes the stand and defends itself. Your words are spoken aloud the moment you write them.

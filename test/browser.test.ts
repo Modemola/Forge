@@ -251,3 +251,105 @@ test("a connection that dies without a word is noticed, and the trial carries on
   assert.equal(log.match(/it screams at me/g).length, 1);
   await page.close();
 });
+
+const waitingSound = { type: "play", source: "/sounds/papers.wav", preemptible: true };
+
+test("while the court is still thinking, a filler line does not open the microphone", options, async () => {
+  const { page, server, shows } = await enter();
+  server.send(speaker("JUDGE"), words("Well?"));
+  await shows("talk", /Listening/);
+  await page.fill("#text", "it burned my tea");
+  await page.press("#text", "Enter");
+  await page.evaluate("window.ears = null");
+  server.send(waitingSound, words("One moment."), waitingSound);
+  await shows("words", /One moment/);
+  await shows("talk", /Thinking/);
+  await wait(200);
+  assert.equal(await page.evaluate("window.ears"), null);
+  server.send(words("Tea?"));
+  await shows("words", /Tea/);
+  await shows("talk", /Listening/);
+  await page.close();
+});
+
+test("words already said are sent, not lost, when the court speaks over them", options, async () => {
+  const { page, server, shows } = await enter();
+  server.send(speaker("JUDGE"), words("Well?"));
+  await shows("talk", /Listening/);
+  await page.evaluate("ears.onresult({ results: [[{ transcript: 'it screams at night' }]] })");
+  server.send(speaker("CLERK"), words("Are you still there?"));
+  await until(() => server.got.some((m) => m.last === true && m.voicePrompt === "it screams at night"));
+  assert.doesNotMatch(await page.evaluate("voices.join()"), /still there/);
+  server.send({ type: "interrupted", honoured: true }, speaker("JUDGE"), words("Every night?"));
+  await shows("words", /Every night/);
+  await page.close();
+});
+
+test("the first words of the verdict lock the court, and a line lost after it changes nothing", options, async () => {
+  const { page, server, shows } = await enter();
+  server.send(speaker("CLERK"), words("One moment please while I look for my pen."));
+  await shows("words", /pen/);
+  server.send(speaker("JUDGE"), { type: "text", token: "After all that, I find for the", last: false, interruptible: false });
+  await shows("talk", /The judge is ruling/);
+  await wait(900);
+  await shows("talk", /The judge is ruling/);
+  server.send({ type: "text", token: " plaintiff. The kettle must apologise.", last: true, interruptible: false }, { type: "ruling", id: "123456" });
+  await shows("words", /I find for the plaintiff/);
+  server.close();
+  await shows("outcome", /You won/);
+  assert.ok((await page.evaluate("voices.join()")).includes("apologise"), "heard to the end");
+  await page.close();
+});
+
+test("a line that dies after the answer got through is noticed too", options, async () => {
+  const page = await browser.newPage();
+  await page.addInitScript(VOICE);
+  let lines = 0;
+  let dead = false;
+  await page.routeWebSocket(/\/practice/, (ws: any) => {
+    const mine = ++lines;
+    const real = ws.connectToServer();
+    ws.onMessage((text: string) => {
+      if (mine === 1 && dead) return;
+      if (/"last":true/.test(text)) answered = true;
+      real.send(text);
+    });
+    real.onMessage((text: string) => {
+      if (mine === 1 && dead) return;
+      ws.send(text);
+      if (mine === 1 && JSON.parse(text).type === "heard" && answered) dead = true;
+    });
+  });
+  let answered = false;
+  await page.goto(`${site}/practice?sue=my+kettle`);
+  await page.click("#start");
+  await page.waitForFunction("/Listening/.test(document.getElementById('talk').textContent)");
+  await page.fill("#text", "it screams at me");
+  await page.press("#text", "Enter");
+  await until(() => dead);
+  await page.waitForFunction("/Object/.test(document.getElementById('talk').textContent)", null, { timeout: 13_000 });
+  assert.equal(lines, 2);
+  await page.close();
+});
+
+test("on a phone held sideways, a long speech leaves the buttons on the screen", options, async () => {
+  const { page, server, shows } = await enter();
+  await page.setViewportSize({ width: 844, height: 340 });
+  server.send(speaker("JUDGE"), words("This is a very long speech about a very small kettle. ".repeat(8)));
+  await shows("words", /kettle/);
+  assert.ok(await page.evaluate("document.getElementById('talk').getBoundingClientRect().bottom") <= 340);
+  await page.close();
+});
+
+test("an iPhone is only asked for kinds of English that it knows", options, async () => {
+  const page = await browser.newPage({ locale: "en-NG", timezoneId: "Africa/Lagos", userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) CriOS/130.0 Safari/604.1" });
+  await page.addInitScript(VOICE);
+  await page.goto(`${site}/practice?sue=my+kettle`);
+  await page.click("#start");
+  await page.waitForFunction("window.ears");
+  assert.equal(await page.evaluate("ears.lang"), "en-GB");
+  await page.evaluate("ears.onerror({ error: 'language-not-supported' }), ears.onend()");
+  await page.click("#talk");
+  assert.equal(await page.evaluate("ears.lang"), "en-US");
+  await page.close();
+});

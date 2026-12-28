@@ -15,6 +15,9 @@ const PARTS = {
 // A stage direction such as [sighs] changes how the line is said, as [pitch, rate].
 const DELIVERY = { angry: [0.94, 1.1], shock: [1.16, 1.12], smug: [0.95, 0.92], sad: [0.9, 0.84] };
 
+/** The better recording of a voice is still the same person. */
+const person = (voice) => (voice.name ?? "").replace(/\s*\((enhanced|premium)\)/i, "");
+
 const synth = globalThis.speechSynthesis;
 // Some browsers only load their voices once asked.
 synth?.getVoices();
@@ -28,8 +31,8 @@ export function castVoices(all) {
   const cast = {};
   for (const suited of [true, false]) {
     for (const [role, part] of Object.entries(PARTS)) {
-      const voice = !cast[role] && pool.find((v) => !taken.has(v.name) && (!suited || part.names.test(v.name)));
-      if (voice) taken.add(voice.name), (cast[role] = { voice, pitch: part.pitch, rate: part.rate });
+      const voice = !cast[role] && pool.find((v) => !taken.has(person(v)) && (!suited || part.names.test(v.name)));
+      if (voice) taken.add(person(voice)), (cast[role] = { voice, pitch: part.pitch, rate: part.rate });
     }
   }
   for (const [role, part] of Object.entries(PARTS)) cast[role] ??= { voice: pool[0] ?? null, pitch: part.apart, rate: part.rate };

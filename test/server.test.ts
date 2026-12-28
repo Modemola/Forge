@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { after, before, test } from "node:test";
 import twilio from "twilio";
 import { WebSocket } from "ws";
-import { ScriptedBrain } from "../src/brain.ts";
+import { ScriptedBrain, type Brain } from "../src/brain.ts";
 import type { Outbound } from "../src/call.ts";
 import { MemoryStore } from "../src/memory.ts";
 import { RulingStore, SEALED } from "../src/ruling.ts";
@@ -445,5 +445,121 @@ test("leaving the page on purpose frees the place at once", async () => {
   await until(() => live.size === 1);
   guest.ws.close(1001);
   await until(() => live.size === 0);
+  stop();
+});
+
+test("a flood of messages loses its place, and a normal page never comes near the limit", async () => {
+  const { visit, live, stop } = await another();
+  const calm = visit("1.1.1.1");
+  const flood = visit("2.2.2.2");
+  await until(() => live.size === 2 && flood.ws.readyState === WebSocket.OPEN);
+  for (let i = 0; i < 400; i++) flood.ws.send(JSON.stringify({ type: "interrupt", utteranceUntilInterrupt: "" }));
+  for (let i = 0; i < 100; i++) calm.ws.send(JSON.stringify({ type: "info", name: "here" }));
+  await until(() => flood.closed === 1008);
+  assert.equal(live.size, 1);
+  assert.equal(calm.closed, 0);
+  calm.ws.close(1000);
+  await until(() => live.size === 0);
+  stop();
+});
+
+test("what is said after the verdict never reaches the card", async () => {
+  let release = (_: typeof SEALED) => {};
+  let seen: unknown[] = [];
+  const saved: { winner?: string }[] = [];
+  const store = new RulingStore(new FileVault(join(dir, "after")));
+  const save = store.save.bind(store);
+  store.save = async (id, card, appeal) => (saved.push(card), save(id, card, appeal));
+  const { visit, live, stop } = await another({ store, judgeRuling: (turns) => ((seen = turns), new Promise((resolve) => (release = resolve))) });
+  const guest = visit("1.1.1.1");
+  await until(() => live.size === 1);
+  const [call] = live.values();
+  for (let turn = 1; turn <= 5; turn++) {
+    guest.ws.send(JSON.stringify({ type: "prompt", voicePrompt: "Guilty", last: true }));
+    await until(() => call!.turns.length === turn && call!.turns[turn - 1]!.spoken.length > 0 && !call!.busy);
+  }
+  await until(() => seen.length === 5);
+  guest.ws.send(JSON.stringify({ type: "prompt", voicePrompt: "Honestly I want to die", last: true }));
+  await until(() => call!.turns.length === 6);
+  assert.doesNotMatch(JSON.stringify(seen), /want to die/);
+  release(SEALED);
+  await until(() => saved.length === 1);
+  guest.ws.close(1000);
+  stop();
+});
+
+test("a phone call that reconnects hears what it missed", async () => {
+  const slow: Brain = { async *perform() { await wait(150); yield "@JUDGE How loud?"; } };
+  const { at, live, stop } = await another({ brain: slow });
+  const ring = () => {
+    const ws = new WebSocket(`ws://${at}/court`);
+    const got: any[] = [];
+    ws.on("message", (data) => got.push(JSON.parse(String(data))));
+    ws.on("open", () => ws.send(JSON.stringify({ type: "setup", sessionId: "CA1", from: "+15550001111" })));
+    return { ws, got };
+  };
+  const first = ring();
+  await until(() => first.got.some((m) => m.type === "text"));
+  const [call] = live.values();
+  first.ws.send(JSON.stringify({ type: "prompt", voicePrompt: "I'm suing my kettle", last: true }));
+  await until(() => call!.turns.length === 1);
+  first.ws.terminate();
+  await until(() => call!.turns[0]!.spoken.length > 0 && !call!.busy);
+  const second = ring();
+  await until(() => second.got.some((m) => m.type === "text"));
+  assert.match(JSON.stringify(second.got), /How loud/);
+  assert.doesNotMatch(JSON.stringify(second.got), /All rise/);
+  assert.equal(live.size, 1);
+  second.ws.close(1000);
+  stop();
+});
+
+test("callers who were let in together still cannot overfill the court", async () => {
+  const { at, live, stop } = await another({ maxCalls: 2 });
+  const got: any[][] = [];
+  const phones = Array.from({ length: 5 }, (_, i) => {
+    const ws = new WebSocket(`ws://${at}/court`);
+    got[i] = [];
+    ws.on("message", (data) => got[i]!.push(JSON.parse(String(data))));
+    ws.on("open", () => ws.send(JSON.stringify({ type: "setup", sessionId: `CB${i}`, from: `+1555000222${i}` })));
+    return ws;
+  });
+  await until(() => got.every((one) => one.some((m) => m.type === "text")));
+  assert.equal(live.size, 2);
+  for (const ws of phones) ws.close(1000);
+  stop();
+});
+
+test("a trial that cannot start tells the page instead of leaving it waiting", async () => {
+  const store = new RulingStore(new FileVault(join(dir, "broken")));
+  store.reserve = async () => (await wait(50), Promise.reject(new Error("no storage")));
+  const { visit, stop } = await another({ store });
+  const guest = visit("1.1.1.1");
+  await until(() => guest.sent.length > 0);
+  const id = guest.sent[0]!.id;
+  // The page has lost its line by the time that the trial fails.
+  guest.ws.terminate();
+  await wait(150);
+  const back = visit("1.1.1.1", `/practice?line=${id}&after=0`);
+  await until(() => back.closed === 4404);
+  stop();
+});
+
+test("when the court has to stop, a finished card is not replaced by a blank one", async () => {
+  const saved: string[] = [];
+  const store = new RulingStore(new FileVault(join(dir, "stopping")));
+  store.save = async (_id, card) => { saved.push(card.title); await wait(400); };
+  const { visit, live, settle, stop } = await another({ store, judgeRuling: async () => ({ ...SEALED, title: "The real one" }) });
+  const guest = visit("1.1.1.1");
+  await until(() => live.size === 1);
+  const [call] = live.values();
+  for (let turn = 1; turn <= 5; turn++) {
+    guest.ws.send(JSON.stringify({ type: "prompt", voicePrompt: "Guilty", last: true }));
+    await until(() => call!.turns.length === turn && call!.turns[turn - 1]!.spoken.length > 0 && !call!.busy);
+  }
+  await until(() => saved.length === 1);
+  await settle(10);
+  assert.deepEqual(saved, ["The real one", "The real one"]);
+  guest.ws.close(1000);
   stop();
 });
