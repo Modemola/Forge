@@ -1,4 +1,4 @@
-import { isRole, type Role } from "./cast.ts";
+import { isRole, ROLES, type Role } from "./cast.ts";
 
 export const DIRECTIVES = ["HOLD", "CARE", "RESUME"] as const;
 export type Directive = (typeof DIRECTIVES)[number];
@@ -32,7 +32,7 @@ export class StageParser {
     const whole = (this.#cue + chunk).replace(BRACKETED, "@$1 ");
     this.#cue = /\[[A-Z]{0,5}$/.exec(whole)?.[0] ?? "";
     const text = this.#line + whole.slice(0, whole.length - this.#cue.length);
-    const start = /\n\s*[A-Za-z]*$/.exec(text)?.index ?? text.length;
+    const start = /\n\s*\p{L}*$/u.exec(text)?.index ?? text.length;
     this.#line = text.slice(start);
     this.#buffer += addMissingMarkers(text.slice(0, start));
     return this.#drain(false);
@@ -54,8 +54,8 @@ export class StageParser {
         this.#buffer = this.#buffer.slice(end);
         continue;
       }
-      const word = /^@([A-Za-z]*)/.exec(this.#buffer)![1]!;
-      const name = word.toUpperCase();
+      const word = /^@(\p{L}*)/u.exec(this.#buffer)![1]!;
+      const name = tidy(word);
       if (word.length + 1 === this.#buffer.length && !final) break;
 
       if ((REACTIONS as readonly string[]).includes(name)) {
@@ -89,12 +89,19 @@ export class StageParser {
   }
 }
 
+/** Writers sometimes misspell a speaker, as in "JUDGESS", and it must not be read out. */
+function tidy(word: string): string {
+  const name = word.normalize("NFD").replace(/\p{M}/gu, "").toUpperCase();
+  if (word !== word.toUpperCase() || isRole(name)) return name;
+  return ROLES.find((role) => name.startsWith(role.slice(0, 4)) && name.length <= role.length + 3) ?? name;
+}
+
 /** Writers sometimes put the cue in brackets, where it would be read out. */
 const BRACKETED = /\[(LAUGH|GASP|CHEER|GROAN)\]/g;
 
 /** Models sometimes forget the "@" on a line such as "DEFENDANT He hit me." */
 function addMissingMarkers(text: string): string {
-  return text.replace(/(\n\s*)([A-Z]{4}[A-Za-z]*)/g, (whole, space: string, word: string) =>
-    isRole(word.toUpperCase()) || word === "NOTE" || (REACTIONS as readonly string[]).includes(word) ? `${space}@${word}` : whole,
+  return text.replace(/(\n\s*)([A-Z]{4}\p{L}*)/gu, (whole, space: string, word: string) =>
+    isRole(tidy(word)) || word === "NOTE" || (REACTIONS as readonly string[]).includes(word) ? `${space}@${word}` : whole,
   );
 }

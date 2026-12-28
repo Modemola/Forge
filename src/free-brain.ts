@@ -42,7 +42,7 @@ export function freeProviders(env: NodeJS.ProcessEnv = process.env): Provider[] 
  * directions travel in tags. Angle brackets are removed from the caller's words
  * so that they cannot write a tag of their own.
  */
-export function toChat(turns: Turn[]): ChatMessage[] {
+export function toChat(turns: Turn[], begun = ""): ChatMessage[] {
   const messages: ChatMessage[] = [
     {
       role: "system",
@@ -57,6 +57,12 @@ export function toChat(turns: Turn[]): ChatMessage[] {
     if (turn.spoken.length) {
       messages.push({ role: "assistant", content: script(turn) });
     }
+  }
+  if (begun) {
+    messages.push(
+      { role: "assistant", content: begun },
+      { role: "user", content: "<direction>Your reply was cut off in the middle. Write only the rest of it, starting with the very next word. Repeat nothing, and do not write another @NOTE.</direction>" },
+    );
   }
   return messages;
 }
@@ -98,7 +104,7 @@ export class ProviderBrain implements Brain {
   }
 
   async *#stream(scene: Scene, signal: AbortSignal, onWord: () => void): AsyncIterable<string> {
-    const response = await request(this.#provider, { stream: true, messages: toChat(scene.turns) }, signal);
+    const response = await request(this.#provider, { stream: true, messages: toChat(scene.turns, scene.begun) }, signal);
     const decoder = new TextDecoder();
     let buffer = "";
     let spoke = false;
@@ -129,6 +135,22 @@ export class ProviderBrain implements Brain {
   }
 }
 
+/** A reply always ends with a question or with the end of the trial. */
+const WHOLE = /(?:\?|court is adjourned\.)["”']?\s*$/i;
+
+/** The second half of a reply, ready to follow the first. */
+export function joinUp(begun: string, rest: string): string {
+  // Some writers start again from the top, or from a few words back.
+  for (let size = Math.min(begun.length, rest.length); size >= 8; size--) {
+    if (begun.endsWith(rest.slice(0, size))) return rest.slice(size);
+  }
+  // The same speaker, still in the middle of a sentence, does not need announcing again.
+  const speaker = /.*@([A-Z]+)/s.exec(begun)?.[1];
+  if (speaker && !/[.!?]["”']?\s*$/.test(begun)) rest = rest.replace(new RegExp(`^\\s*@${speaker}:?\\s+`), " ");
+  if (/^\s*@/.test(rest)) return `\n${rest.trimStart()}`;
+  return /\s$/.test(begun) || /^[\s.,!?;:'’]/.test(rest) ? rest : ` ${rest}`;
+}
+
 /**
  * Asks the first brain, and brings in the next one if it fails or is slow to
  * start. Whichever speaks first gets the turn, and the others are stopped.
@@ -147,11 +169,30 @@ export class FallbackBrain implements Brain {
     try {
       const { words, first } = await this.#firstToSpeak(scene, signal, attempts);
       for (const attempt of attempts) if (attempt.words !== words) attempt.stop.abort();
+      let said = first;
       yield first;
-      for (let next = await words.next(); !next.done; next = await words.next()) yield next.value;
+      try {
+        for (let next = await words.next(); !next.done; next = await words.next()) {
+          said += next.value;
+          yield next.value;
+        }
+      } catch (error) {
+        // Only the goodbye was lost.
+        if (signal.aborted || WHOLE.test(said)) return;
+        if (scene.begun !== undefined) throw error;
+        console.warn("Finishing a reply that broke off:", error instanceof Error ? error.message : error);
+        yield* this.#finish({ ...scene, begun: said }, signal);
+      }
     } finally {
       for (const attempt of attempts) attempt.stop.abort();
     }
+  }
+
+  /** Gets the rest of a reply, and leaves out whatever is repeated. */
+  async *#finish(scene: Scene, signal: AbortSignal): AsyncIterable<string> {
+    let rest = "";
+    for await (const piece of this.perform(scene, signal)) rest += piece;
+    yield joinUp(scene.begun!, rest);
   }
 
   #firstToSpeak(

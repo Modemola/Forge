@@ -4,9 +4,9 @@ import { appealOpening, caseNumber, wantsAppeal, type Appeal } from "../src/appe
 import { ScriptedBrain, toMessages } from "../src/brain.ts";
 import { trimToHeard } from "../src/call.ts";
 import { parseRuling } from "../src/ruling.ts";
-import { agrees, isTender, soundsSerious, STALLING } from "../src/script.ts";
+import { agrees, direction, isTender, soundsSerious, STALLING } from "../src/script.ts";
 import { StageParser } from "../src/stage-parser.ts";
-import { Trial, WRAP_UP_MS } from "../src/trial.ts";
+import { Trial, TWISTS, WRAP_UP_MS } from "../src/trial.ts";
 import { FakeBrain, heard, start, until, wait } from "./helpers.ts";
 
 test("the parser gives the same result however the text is cut", () => {
@@ -34,6 +34,18 @@ test("speaker labels without the @ are still understood", () => {
     events.push(...parser.flush());
     const out = events.map((e) => (e.kind === "text" ? e.text : e.kind === "speaker" ? `<${e.role}>` : "")).join("");
     assert.equal(out.replace(/\s+/g, " ").trim(), "<JUDGE> Quiet. <DEFENDANT> We object. The JUDGE frowned. <WITNESS> Me too. Judges are odd.");
+  }
+});
+
+test("a misspelled speaker is still a speaker, and is never read out", () => {
+  for (const name of ["JUDGESS", "JUDGÉ", "JUDG", "Judge"]) for (const size of [1, 3, 100]) {
+    const script = `@CLERK Yes.\n@${name} Well? Email me @judges please.`;
+    const parser = new StageParser();
+    const events = [];
+    for (let i = 0; i < script.length; i += size) events.push(...parser.push(script.slice(i, i + size)));
+    events.push(...parser.flush());
+    const out = events.map((e) => (e.kind === "text" ? e.text : e.kind === "speaker" ? `<${e.role}>` : "")).join("").replace(/\s+/g, " ").trim();
+    assert.equal(out, "<CLERK> Yes. <JUDGE> Well? Email me judges please.", `${name} ${size}`);
   }
 });
 
@@ -608,4 +620,17 @@ test("a long run of brackets cannot hold up the court", () => {
   const began = performance.now();
   trimToHeard([{ role: "JUDGE", text: "Well?" }], "[".repeat(64_000));
   assert.ok(performance.now() - began < 200);
+});
+
+test("every trial has an exhibit and a witness, and the evidence can go either way", () => {
+  for (const twist of TWISTS) {
+    const cues = (["plaintiff", "defendant"] as const).map((tie) => {
+      const trial = new Trial(Date.now(), twist, tie);
+      assert.match(direction(trial, "surprise", null), /The clerk [^.]*(witness|calls)/, twist);
+      return direction(trial, "cross", null);
+    });
+    assert.ok(cues.every((cue) => cue.includes("Exhibit A")));
+    assert.match(cues[0]!, /helps the caller/);
+    assert.match(cues[1]!, /helps the defendant/);
+  }
 });

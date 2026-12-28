@@ -590,7 +590,7 @@ export class CourtCall {
 
   /** What the room does while the writer thinks. It says what is about to happen. */
   #waitingSound(phase: Phase): Sound {
-    if (phase === "surprise") return this.trial.twist === "witness" || this.trial.twist === "turncoat" ? "door" : "murmur";
+    if (phase === "surprise") return "door";
     return phase === "testimony" || phase === "verdict" ? "murmur" : "papers";
   }
 

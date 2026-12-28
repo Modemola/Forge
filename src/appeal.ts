@@ -98,11 +98,11 @@ export function appealBrief(appeal: Appeal): string {
 
 export const APPEAL_DIRECTIONS: Record<Exclude<Phase, "heart">, string> = {
   testimony:
-    "Counsel has just said why the ruling was wrong. The judge repeats counsel's strongest or strangest phrase. The defendant reacts to that exact argument, in character. The judge asks counsel one short question that tests it.",
+    "Counsel has just said why the ruling was wrong. The judge repeats counsel's strongest or strangest phrase. The defendant answers that exact argument, in plain words. The judge asks counsel one short question that tests it.",
   cross:
     "The defendant answers what counsel just said and brings up the memorable line from the first trial. The judge asks counsel one short, pointed question about the weakest part of their argument.",
   surprise:
-    "The clerk rushes in with new evidence that the first trial never heard: one ordinary object that would have been there. In one or two sentences it changes the picture of what counsel just argued, helping whichever side is losing the argument. The judge asks counsel what they say to that.",
+    "The clerk rushes in with new evidence that the first trial never heard: one ordinary thing, named, beginning \"New evidence, Your Honor\". In one or two plain sentences it changes the picture of what counsel just argued, helping whichever side is losing the argument. The judge asks counsel what they say to that.",
   verdict:
     "Deliver the ruling on the appeal now, in 35 to 60 words. Follow the decision given below. If counsel wins, the judge says \"I overturn my ruling\" and hates admitting it. If counsel loses, the judge says \"My ruling stands\" and enjoys it. Never say that an appeal is upheld or denied, because callers mix those up. Give one short reason built on counsel's own funniest words. Then a new sentence that replaces the old one: one small, specific, safe and free thing for the side that lost today, never for the side that won. Never anything about leaving doors open, meeting strangers, food, drink, medicine, or buying or paying for anything, even a coffee. The defendant gets one last short line. The judge, and nobody else, ends with: Court is adjourned. Ask no question.",
 };

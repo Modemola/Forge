@@ -14,7 +14,13 @@ export function script(turn: Turn): string {
   return (turn.note?.trim() ? [`@NOTE ${turn.note.trim()}`, ...speeches] : speeches).join("\n");
 }
 
-export type Scene = { turns: Turn[]; phase: Phase; care: boolean };
+export type Scene = {
+  turns: Turn[];
+  phase: Phase;
+  care: boolean;
+  /** The start of a reply that broke off, when another writer has to finish it. */
+  begun?: string;
+};
 
 export interface Brain {
   /** Streams stage text for the last turn in the scene. */

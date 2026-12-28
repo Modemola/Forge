@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { after, before, test } from "node:test";
-import { FallbackBrain, freeProviders, ProviderBrain, toChat, writeFreeRuling, type Provider } from "../src/free-brain.ts";
+import { FallbackBrain, freeProviders, joinUp, ProviderBrain, toChat, writeFreeRuling, type Provider } from "../src/free-brain.ts";
 import { SEALED } from "../src/ruling.ts";
 import { chooseServices } from "../src/services.ts";
 
@@ -21,6 +21,14 @@ const http = createServer((req, res) => {
       const content = stream ? "@JUDGE Well?" : JSON.stringify(SEALED);
       const choice = { delta: { content }, message: { content }, finish_reason: "stop" };
       res.end(`${stream ? "data: " : ""}${JSON.stringify({ choices: [choice] })}\n\n`);
+    });
+  } else if (req.url === "/carries-on") {
+    let body = "";
+    req.on("data", (bytes) => (body += bytes));
+    req.on("end", () => {
+      const last = JSON.parse(body).messages.at(-2).content;
+      const content = last === "@JUDGE I am" ? " @JUDGE late for lunch. Why?" : "wrong";
+      res.end(`data: ${JSON.stringify({ choices: [{ delta: { content }, finish_reason: "stop" }] })}\n\n`);
     });
   } else if (req.url === "/limited") {
     res.writeHead(429).end("quota");
@@ -91,6 +99,29 @@ test("a slow service is overtaken, and one that is only a little slow is not", a
 
 test("a reply that breaks off is reported, not passed off as finished", async () => {
   await assert.rejects(collect(new ProviderBrain(provider("/broken")).perform(scene, new AbortController().signal)), /broke off/);
+});
+
+test("a reply that breaks off half-way is finished by the next service", async () => {
+  const warn = console.warn;
+  console.warn = () => {};
+  const signal = new AbortController().signal;
+  const pair = (...paths: string[]) => new FallbackBrain(paths.map((path) => new ProviderBrain(provider(path))), 20);
+  // The first breaks off again when asked to finish, so the second is brought in.
+  const flaky = { async *perform(scene: any) { if (scene.begun) throw new Error("again"); yield "@JUDGE I am"; throw new Error("broke off"); } };
+  const brain = new FallbackBrain([flaky, new ProviderBrain(provider("/carries-on"))]);
+  assert.equal(await collect(brain.perform(scene, signal)), "@JUDGE I am late for lunch. Why?");
+  await assert.rejects(collect(pair("/broken", "/broken").perform(scene, signal)), /broke off/);
+  const done = { async *perform() { yield "@JUDGE Why?"; throw new Error("broke off"); } };
+  assert.equal(await collect(new FallbackBrain([done]).perform(scene, signal)), "@JUDGE Why?", "only the goodbye was lost");
+  console.warn = warn;
+});
+
+test("two halves of a reply join without repeating or running together", () => {
+  assert.equal(joinUp("@CLERK The court calls the", "duvet."), " duvet.");
+  assert.equal(joinUp("@CLERK The court calls the", "@CLERK duvet."), " duvet.");
+  assert.equal(joinUp("@CLERK The court calls the", "@CLERK The court calls the duvet."), " duvet.");
+  assert.equal(joinUp("@WITNESS I saw it.", "@JUDGE Did you?"), "\n@JUDGE Did you?");
+  assert.equal(joinUp("I saw it", ", all of it."), ", all of it.");
 });
 
 test("a ruling is read even when wrapped in a code block", async () => {
