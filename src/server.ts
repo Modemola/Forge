@@ -131,7 +131,8 @@ export function createCourt(config: ServerConfig) {
     const url = address(req);
     if (!url) return reply(res, 400, "text/plain", "Bad request");
     if (req.method === "POST" && url.pathname === "/voice") return answer(req, res);
-    if (req.method !== "GET") return reply(res, 405, "text/plain", "Method not allowed");
+    // Uptime checkers ask with HEAD. Node leaves out the body by itself.
+    if (req.method !== "GET" && req.method !== "HEAD") return reply(res, 405, "text/plain", "Method not allowed");
     if (url.pathname === "/") return reply(res, 200, "text/html", homePage(config.phone, practicePerDay > 0, publicHost));
     if (practicePerDay > 0 && url.pathname === "/practice") return reply(res, 200, "text/html", practicePage(thingToShow(url.searchParams.get("sue") ?? ""), url.searchParams.has("appeal")));
     const file = findAsset(url.pathname);

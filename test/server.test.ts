@@ -343,6 +343,10 @@ test("nothing a stranger sends can stop the server", async () => {
   for (const { ws } of crowd) ws.on("open", () => (ws as unknown as { _socket: { write(data: Buffer): void } })._socket.write(Buffer.from([0xff, 0xff, 0xff])));
   await wait(80);
   assert.equal((await fetch(`http://${at}/health`)).status, 200);
+  const head = await fetch(`http://${at}/health`, { method: "HEAD" });
+  assert.equal(head.status, 200, "an uptime checker must not think the court is down");
+  assert.equal(await head.text(), "");
+  assert.equal((await fetch(`http://${at}/health`, { method: "DELETE" })).status, 405);
   stop();
 });
 
