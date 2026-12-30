@@ -90,7 +90,10 @@ function unlock() {
   if (!Context) return;
   audio = new Context();
   audio.resume?.().catch?.(() => {});
-  for (const name of ["order", "gavel", "chuckle", "laugh", "gasp", "cheer", "groan", "murmur", "papers", "door"]) load(`/sounds/${name}.wav`).catch(() => {});
+  // One at a time, in the order they are likely to be needed, so that a weak signal is left for the trial.
+  void (async () => {
+    for (const name of ["order", "murmur", "chuckle", "papers", "laugh", "door", "gasp", "gavel", "cheer", "groan"]) await load(`/sounds/${name}.wav`).catch(() => {});
+  })();
 }
 /** Plays a sound. `then` runs as it fades, or at once if it cannot be heard. */
 function play(url, then = () => {}) {
@@ -141,7 +144,7 @@ function fit() {
   if (/iPhone.*CriOS/.test(navigator.userAgent) && screen.height >= 812 && innerHeight > innerWidth) tall = Math.min(tall, screen.height - 182);
   const court = document.querySelector(".court");
   court.style.setProperty("--tall", `${Math.round(tall)}px`);
-  court.classList.toggle("snug", tall <= 720 && innerWidth < 600);
+  court.classList.toggle("snug", tall <= 720 && innerWidth < 540);
 }
 fit();
 addEventListener("resize", fit);
@@ -319,13 +322,14 @@ function button(state = "") {
 function decide({ role: who, words, final }) {
   // A judge can say "before I find for the plaintiff" at any time, but only rules once.
   if (who !== "JUDGE" || !final || ruled || calm) return;
+  // In the same order as spokenWinner on the server, so that the card and the stamp agree.
+  const found = /\bI find for (?:((?:the )?plaintiff|you)\b)?/i.exec(words);
+  const guilt = /\bI find\b[^.!?]*?\b(not )?guilty\b/i.exec(words);
   const [stamp, happy] =
-    /\bI (hereby )?overturn\b/i.test(words) ? ["Overturned!", true]
-    : /\bmy ruling stands\b/i.test(words) ? ["Ruling stands!", false]
-    : /\bfind for (the )?(plaintiff|you)\b/i.test(words) ? ["You win!", true]
-    : /\bfind\b.*\bnot guilty\b/i.test(words) ? ["Not guilty!", false]
-    : /\bfind\b.*\bguilty\b/i.test(words) ? ["You win!", true]
-    : /\bI find for\b/i.test(words) ? ["Not guilty!", false]
+    /\bI (hereby )?overturn\b(?! nothing)/i.test(words) ? ["Overturned!", true]
+    : /\bruling stands\b/i.test(words) ? ["Ruling stands!", false]
+    : found ? (found[1] ? ["You win!", true] : ["Not guilty!", false])
+    : guilt ? (guilt[1] ? ["Not guilty!", false] : ["You win!", true])
     : /\bcase dismissed\b/i.test(words) ? ["Dismissed!", false] : [];
   if (!stamp) return;
   ruled = stamp;
@@ -344,6 +348,7 @@ function hush() {
   quiet();
   if (!cut) return;
   const upTo = `${heard} ${(cut.words ?? "").slice(0, cut.reached ?? cut.lit ?? 0)}`.trim();
+  heard = "";
   if (court && !over) unanswered += 1;
   send({ type: "interrupt", utteranceUntilInterrupt: upTo });
   send({ type: "info", name: "agentSpeaking", value: "off" });
@@ -382,28 +387,32 @@ function accent() {
 
 function listen() {
   if (over || ears || !Recognition) return button(), setStatus("Your turn. Type your answer below.");
-  ears = new Recognition();
+  const mine = (ears = new Recognition());
   ears.lang = accent();
   ears.interimResults = true;
   let said = "";
+  // Some browsers go on reporting after they were told to stop, when somebody else may be listening.
   ears.onresult = (event) => {
+    if (ears !== mine) return;
     said = [...event.results].map((r) => r[0].transcript).join(" ");
-    if (ears) ears.said = said.trim();
+    mine.said = said.trim();
     if (said.trim()) showYou(said.trim());
     stillTalking(said);
   };
   let trouble = "";
   ears.onerror = (event) => {
+    if (ears !== mine) return;
     trouble = TROUBLE[event.error] ?? "";
     if (event.error === "language-not-supported") safeLanguage = true;
     if (event.error === "not-allowed" || event.error === "service-not-allowed") {
       setStatus("The microphone is blocked. Type your answer below.");
       if (!current) button();
-      ears.blocked = true;
+      mine.blocked = true;
     }
   };
   ears.onend = () => {
-    const blocked = ears?.blocked;
+    if (ears !== mine) return;
+    const { blocked } = mine;
     ears = null;
     button();
     const words = said;
@@ -415,7 +424,7 @@ function listen() {
     // Words said before the microphone is open are lost, so only ask once it is.
     const ready = () => {
       clearTimeout(opening);
-      if (ears && !said) setStatus("Your turn. Say it out loud.");
+      if (ears === mine && !said) setStatus("Your turn. Say it out loud.");
     };
     const opening = setTimeout(ready, 1200);
     ears.onaudiostart = ready;
@@ -427,6 +436,17 @@ function listen() {
     button();
     setStatus("Your turn. Tap Talk, or type below.");
   }
+}
+
+/** The caller has finished. Some browsers never confirm it, so after a moment we take their word. */
+function doneTalking() {
+  const mine = ears;
+  mine.stop();
+  setTimeout(() => {
+    if (ears !== mine) return;
+    mine.onend();
+    mine.abort();
+  }, 1500);
 }
 
 function stopListening() {
@@ -582,6 +602,8 @@ let awake = null;
 async function stayAwake() {
   if (over || document.hidden) return;
   awake = await navigator.wakeLock?.request("screen").catch(() => null);
+  // The trial may have ended while the phone was thinking about it.
+  if (over) awake?.release?.().catch(() => {});
 }
 document.addEventListener("visibilitychange", () => {
   stayAwake();
@@ -644,7 +666,7 @@ function lost(code) {
 
 talk.onclick = () => {
   wake();
-  if (ears) return ears.stop();
+  if (ears) return doneTalking();
   if (ruling()) return;
   if (current) object();
   if (!Recognition) $("text").focus();
@@ -676,7 +698,7 @@ $("history").onclick = () => {
 $("close").onclick = () => {
   $("record").hidden = true;
   $("panel").inert = false;
-  $("history").focus();
+  (over ? $("outcome") : $("history")).focus();
 };
 addEventListener("keydown", (event) => {
   if (event.key === "Escape" && !$("record").hidden) return $("close").click();

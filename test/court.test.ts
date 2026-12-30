@@ -634,3 +634,79 @@ test("every trial has an exhibit and a witness, and the evidence can go either w
     assert.match(cues[1]!, /helps the defendant/);
   }
 });
+
+test("misspelled notes, reactions and orders are obeyed, not read out", () => {
+  const run = (script: string, size: number) => {
+    const parser = new StageParser();
+    const events = [];
+    for (let i = 0; i < script.length; i += size) events.push(...parser.push(script.slice(i, i + size)));
+    events.push(...parser.flush());
+    return events.map((e) => (e.kind === "text" ? e.text : e.kind === "speaker" ? `<${e.role}>` : e.kind === "note" ? "" : `!${e.name}`)).join("").replace(/\s+/g, " ").trim();
+  };
+  for (const size of [1, 4, 200]) {
+    assert.equal(run("@NOTES They admit it.\n@JUDGE Hm. @LAUGHTER\n@CLERK Yes.", size), "<JUDGE> Hm. !LAUGH <CLERK> Yes.");
+    assert.equal(run("@CARES\n@CLERK I am here.", size), "!CARE <CLERK> I am here.");
+    assert.equal(run("@NOTE A person? No, @HOLD not needed.\n@JUDGE Well?", size), "<JUDGE> Well?");
+    assert.equal(run("@NOTE In distress. @CARE @CLERK I am here.", size), "!CARE <CLERK> I am here.");
+    assert.equal(run("@NOTE A person. @HOLD\n@JUDGE Who?", size), "!HOLD <JUDGE> Who?");
+    assert.equal(run("**JUDGE:** Well?", size), "<JUDGE> Well?");
+    assert.equal(run("@JUDGE\nJUDGMENT day.", size), "<JUDGE> JUDGMENT day.");
+  }
+});
+
+test("the verdict is never told to ask a question, or to count evidence that nobody heard", () => {
+  const appeal: Appeal = { id: "123456", round: 1, title: "x v. y", winner: "defendant", thing: "a kettle", reason: "r", sentence: "s", quote: "q", charge: "c" } as Appeal;
+  const trial = new Trial();
+  assert.doesNotMatch(direction(trial, "verdict", null), /asks one question/);
+  assert.match(direction(trial, "cross", null), /asks one question/);
+  const onAppeal = direction(trial, "verdict", null, undefined, appeal);
+  assert.doesNotMatch(onAppeal, /exhibit|witness|own fault/);
+  assert.match(onAppeal, /new evidence/);
+  assert.match(direction(trial, "verdict", null), /Use only evidence that this court has really heard/);
+});
+
+test("a case is only ever decided once, even if the caller turns serious after the verdict", async () => {
+  let verdicts = 0;
+  const brain = new FakeBrain("@JUDGE a?", "@JUDGE b?", "@JUDGE c?", "@JUDGE d?", "@JUDGE I find for you. Court is adjourned.", "@RESUME @CLERK Good to hear.", "@JUDGE I find for the kettle. Court is adjourned.");
+  const { call, say } = start(brain, { onVerdict: () => verdicts++, onRemember: () => {}, timing: { answerMs: 5_000 } });
+  for (let turn = 1; turn <= 5; turn++) {
+    say("go on");
+    await until(() => call.turns.length === turn && !call.busy);
+  }
+  say("I want to die");
+  await wait(20);
+  say("sorry, I was only joking");
+  await until(() => call.ended);
+  assert.equal(verdicts, 1);
+  assert.match(brain.scenes.at(-1)!.turns.at(-1)!.cue, /verdict was given before this/);
+});
+
+test("a verdict that turns serious still has a time limit", async () => {
+  const slow = async function* () {
+    yield "@JUDGE I find for you. ";
+    await wait(200);
+    yield "Court is adjourned.";
+  };
+  const { call, say } = start(new FakeBrain("@JUDGE a?", "@JUDGE b?", "@JUDGE c?", "@JUDGE d?", slow, ...Array(60).fill("@CLERK I am here.")), {
+    timing: { maxCallMs: 150, maxCareMs: 400 },
+  });
+  for (let turn = 1; turn <= 5; turn++) {
+    say("go on");
+    await wait(15);
+  }
+  await until(() => call.closing);
+  await wait(110);
+  say("I want to die");
+  for (let i = 0; i < 30 && !call.ended; i++) {
+    await wait(50);
+    say("I am still here");
+  }
+  assert.ok(call.ended);
+});
+
+test("a filler line before the reply does not hide what the caller heard", () => {
+  const spoken = [{ role: "DEFENDANT" as const, text: "I never slept. Not once." }];
+  assert.deepEqual(trimToHeard(spoken, "I'm writing that down. I never", "I'm writing that down.").spoken, [{ role: "DEFENDANT", text: "I never" }]);
+  assert.deepEqual(trimToHeard(spoken, "I'm writing", "I'm writing that down.").spoken, []);
+  assert.deepEqual(trimToHeard(spoken, "I never", "I'm writing that down.").spoken, [{ role: "DEFENDANT", text: "I never" }]);
+});

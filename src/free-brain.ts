@@ -84,20 +84,25 @@ async function request(provider: Provider, body: object, signal: AbortSignal): P
 export class ProviderBrain implements Brain {
   #provider: Provider;
   #quietMs: number;
+  #pauseMs: number;
 
-  constructor(provider: Provider, quietMs = 8_000) {
+  /** Waits longer for the first word than for the next one, so there is time for another service to finish. */
+  constructor(provider: Provider, quietMs = 8_000, pauseMs = Math.min(3_000, quietMs)) {
     this.#provider = provider;
     this.#quietMs = quietMs;
+    this.#pauseMs = pauseMs;
   }
 
   async *perform(scene: Scene, signal: AbortSignal): AsyncIterable<string> {
     const slow = new AbortController();
-    const timer = setTimeout(
-      () => slow.abort(new Error(`${this.#provider.model} went quiet for too long`)),
-      this.#quietMs,
-    );
+    const giveUp = () => slow.abort(new Error(`${this.#provider.model} went quiet for too long`));
+    let timer = setTimeout(giveUp, this.#quietMs);
+    const onWord = () => {
+      clearTimeout(timer);
+      timer = setTimeout(giveUp, this.#pauseMs);
+    };
     try {
-      yield* this.#stream(scene, AbortSignal.any([signal, slow.signal]), () => timer.refresh());
+      yield* this.#stream(scene, AbortSignal.any([signal, slow.signal]), onWord);
     } finally {
       clearTimeout(timer);
     }
@@ -135,21 +140,71 @@ export class ProviderBrain implements Brain {
   }
 }
 
-/** A reply always ends with a question or with the end of the trial. */
-const WHOLE = /(?:\?|court is adjourned\.)["”']?\s*$/i;
-
-/** The second half of a reply, ready to follow the first. */
-export function joinUp(begun: string, rest: string): string {
-  // Some writers start again from the top, or from a few words back.
-  for (let size = Math.min(begun.length, rest.length); size >= 8; size--) {
-    if (begun.endsWith(rest.slice(0, size))) return rest.slice(size);
-  }
-  // The same speaker, still in the middle of a sentence, does not need announcing again.
-  const speaker = /.*@([A-Z]+)/s.exec(begun)?.[1];
-  if (speaker && !/[.!?]["”']?\s*$/.test(begun)) rest = rest.replace(new RegExp(`^\\s*@${speaker}:?\\s+`), " ");
-  if (/^\s*@/.test(rest)) return `\n${rest.trimStart()}`;
-  return /\s$/.test(begun) || /^[\s.,!?;:'’]/.test(rest) ? rest : ` ${rest}`;
+/** True if nothing but the goodbye is missing: the judge has asked the question, or closed the case. */
+export function isWhole(said: string, { phase, care }: Pick<Scene, "phase" | "care">): boolean {
+  // Someone in distress may still be waiting to hear where to find help.
+  if (care) return false;
+  const spoken = said.replace(NOTE, "");
+  if (phase === "verdict") return /court is adjourned[.!]["”']?\s*$/i.test(spoken);
+  return /\?["”']?\s*$/.test(spoken) && (lastSpeaker(spoken) ?? "JUDGE") === "JUDGE";
 }
+
+const NOTE = /@NOTE\b[^\n@]*/gi;
+const lastSpeaker = (text: string) => /.*@(JUDGE|DEFENDANT|WITNESS|CLERK)\b/s.exec(text)?.[1];
+
+type Word = { plain: string; end: number };
+function wordsOf(text: string): Word[] {
+  return [...text.matchAll(/\S+/g)].map((match) => ({
+    plain: match[0].toLowerCase().replace(/[^\p{L}\p{N}@]/gu, "") || match[0],
+    end: match.index + match[0].length,
+  }));
+}
+
+/** Where the new words start, if the text begins by repeating the end of what was said. */
+function repeated(begun: Word[], text: string): number {
+  const words = wordsOf(text);
+  for (let size = Math.min(begun.length, words.length); size > 0; size--) {
+    const from = begun.length - size;
+    if (words.slice(0, size).every((word, i) => word.plain === begun[from + i]!.plain)) return words[size - 1]!.end;
+  }
+  return 0;
+}
+
+/** The second half of a reply, ready to follow the first. Empty if it says nothing new. */
+export function joinUp(begun: string, rest: string): string {
+  // They are asked not to write a second note, and sometimes do.
+  rest = rest.replace(/^\s*@NOTE\b[^\n@]*/i, "").trimStart();
+  const before = wordsOf(begun);
+  // Some writers start again from the top, or from a few words back.
+  let start = repeated(before, rest);
+  const speaker = lastSpeaker(begun);
+  if (!start && speaker && !/[.!?]["”']?\s*$/.test(begun)) {
+    // The same speaker, still in the middle of a sentence, does not need announcing again.
+    rest = rest.replace(new RegExp(`^@${speaker}\\b:?\\s*`), "");
+    start = repeated(before, rest);
+  }
+  rest = rest.slice(start).trimStart();
+  if (!rest) return "";
+  if (rest.startsWith("@")) return `\n${rest}`;
+  return /\s$/.test(begun) || /^[.,!?;:'’]/.test(rest) ? rest : ` ${rest}`;
+}
+
+/** True once there is enough of the second half to tell what is new in it. */
+function canJoin(begun: string, rest: string): boolean {
+  const text = rest.replace(/^\s*@NOTE\b[^\n@]*/i, "");
+  if (!/[.!?\n]\s*$/.test(text.trimStart())) return false;
+  const before = wordsOf(begun).map((word) => word.plain).join(" ");
+  return !` ${before} `.includes(` ${wordsOf(text).map((word) => word.plain).join(" ")} `);
+}
+
+/** How much of the text is safe to say: whole words only, and no stage cue that is still open. */
+function wholeWords(text: string): number {
+  const end = text.search(/\S*$/);
+  const open = text.lastIndexOf("[");
+  return open !== -1 && open < end && !text.includes("]", open) && text.length - open < 40 ? open : end;
+}
+
+type Attempt = { brain: Brain; stop: AbortController; words: AsyncIterator<string> };
 
 /**
  * Asks the first brain, and brings in the next one if it fails or is slow to
@@ -165,41 +220,68 @@ export class FallbackBrain implements Brain {
   }
 
   async *perform(scene: Scene, signal: AbortSignal): AsyncIterable<string> {
-    const attempts: { stop: AbortController; words: AsyncIterator<string> }[] = [];
+    let said = "";
+    // The last word waits for the space after it. If the writer breaks off there, it may be half a word.
+    let held = "";
+    const writer: { brain?: Brain } = {};
     try {
-      const { words, first } = await this.#firstToSpeak(scene, signal, attempts);
-      for (const attempt of attempts) if (attempt.words !== words) attempt.stop.abort();
-      let said = first;
-      yield first;
-      try {
-        for (let next = await words.next(); !next.done; next = await words.next()) {
-          said += next.value;
-          yield next.value;
-        }
-      } catch (error) {
-        // Only the goodbye was lost.
-        if (signal.aborted || WHOLE.test(said)) return;
-        if (scene.begun !== undefined) throw error;
-        console.warn("Finishing a reply that broke off:", error instanceof Error ? error.message : error);
-        yield* this.#finish({ ...scene, begun: said }, signal);
+      for await (const piece of this.#race(this.#brains, scene, signal, writer)) {
+        held += piece;
+        const end = wholeWords(held);
+        if (!end) continue;
+        said += held.slice(0, end);
+        yield held.slice(0, end);
+        held = held.slice(end);
       }
+      if (held) yield held;
+    } catch (error) {
+      if (signal.aborted) return;
+      // Nobody could even start.
+      if (!writer.brain) throw error;
+      if (isWhole(said + held, scene)) return yield held;
+      console.warn("Finishing a reply that broke off:", error instanceof Error ? error.message : error);
+      // Whoever broke off is asked last.
+      const others = [...this.#brains.filter((brain) => brain !== writer.brain), writer.brain];
+      yield* this.#finish(others, { ...scene, begun: said }, signal);
+    }
+  }
+
+  /** Says the rest of a reply as it arrives, and leaves out whatever is repeated. */
+  async *#finish(brains: Brain[], scene: Scene, signal: AbortSignal): AsyncIterable<string> {
+    const begun = scene.begun!;
+    let rest = "";
+    let joined = false;
+    for await (const piece of this.#race(brains, scene, signal)) {
+      if (joined) {
+        yield piece;
+        continue;
+      }
+      rest += piece;
+      if (!canJoin(begun, rest)) continue;
+      joined = true;
+      yield joinUp(begun, rest);
+    }
+    if (joined) return;
+    const last = joinUp(begun, rest);
+    if (!last) throw new Error("Nobody could finish the reply");
+    yield last;
+  }
+
+  /** The words of whichever brain speaks first. */
+  async *#race(brains: Brain[], scene: Scene, signal: AbortSignal, writer: { brain?: Brain } = {}): AsyncIterable<string> {
+    const attempts: Attempt[] = [];
+    try {
+      const { attempt, first } = await this.#firstToSpeak(brains, scene, signal, attempts);
+      writer.brain = attempt.brain;
+      for (const other of attempts) if (other !== attempt) other.stop.abort();
+      yield first;
+      for (let next = await attempt.words.next(); !next.done; next = await attempt.words.next()) yield next.value;
     } finally {
       for (const attempt of attempts) attempt.stop.abort();
     }
   }
 
-  /** Gets the rest of a reply, and leaves out whatever is repeated. */
-  async *#finish(scene: Scene, signal: AbortSignal): AsyncIterable<string> {
-    let rest = "";
-    for await (const piece of this.perform(scene, signal)) rest += piece;
-    yield joinUp(scene.begun!, rest);
-  }
-
-  #firstToSpeak(
-    scene: Scene,
-    signal: AbortSignal,
-    attempts: { stop: AbortController; words: AsyncIterator<string> }[],
-  ): Promise<{ words: AsyncIterator<string>; first: string }> {
+  #firstToSpeak(brains: Brain[], scene: Scene, signal: AbortSignal, attempts: Attempt[]): Promise<{ attempt: Attempt; first: string }> {
     return new Promise((resolve, reject) => {
       let settled = false;
       let failed = 0;
@@ -207,11 +289,12 @@ export class FallbackBrain implements Brain {
 
       const startNext = () => {
         clearTimeout(timer);
-        const brain = this.#brains[attempts.length];
+        const brain = brains[attempts.length];
         if (settled || signal.aborted || !brain) return;
         const stop = new AbortController();
         const words = brain.perform(scene, AbortSignal.any([signal, stop.signal]))[Symbol.asyncIterator]();
-        attempts.push({ stop, words });
+        const attempt = { brain, stop, words };
+        attempts.push(attempt);
         timer = setTimeout(startNext, this.#patienceMs);
 
         words.next().then(
@@ -220,7 +303,7 @@ export class FallbackBrain implements Brain {
             if (result.done) return lost(new Error("An AI service returned nothing"));
             settled = true;
             clearTimeout(timer);
-            resolve({ words, first: result.value });
+            resolve({ attempt, first: result.value });
           },
           lost,
         );
@@ -229,7 +312,7 @@ export class FallbackBrain implements Brain {
       const lost = (error: unknown) => {
         if (settled) return;
         failed += 1;
-        if (signal.aborted || failed === this.#brains.length) {
+        if (signal.aborted || failed === brains.length) {
           settled = true;
           clearTimeout(timer);
           return reject(error);
@@ -238,7 +321,7 @@ export class FallbackBrain implements Brain {
         startNext();
       };
 
-      if (this.#brains.length) startNext();
+      if (brains.length) startNext();
       else reject(new Error("No AI service is configured"));
     });
   }

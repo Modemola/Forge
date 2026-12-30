@@ -122,6 +122,7 @@ export function createCourt(config: ServerConfig) {
 
   const http = createServer((req, res) => {
     route(req, res).catch((error) => {
+      if (error instanceof TooLarge && !res.headersSent) return reply(res, 413, "text/plain", "Too large");
       console.error("Request failed:", error instanceof Error ? error.message : error);
       if (!res.headersSent) reply(res, 500, "text/plain", "Something went wrong");
     });
@@ -528,10 +529,12 @@ async function readBody(req: IncomingMessage): Promise<string> {
   let body = "";
   for await (const chunk of req) {
     body += chunk;
-    if (body.length > 64 * 1024) throw new Error("Request body too large");
+    if (body.length > 64 * 1024) throw new TooLarge();
   }
   return body;
 }
+
+class TooLarge extends Error {}
 
 function reply(res: ServerResponse, status: number, type: string, body: string): void {
   res.writeHead(status, {

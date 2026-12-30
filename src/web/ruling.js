@@ -38,6 +38,17 @@ if (share) {
         await navigator.clipboard.writeText(link.url);
         share.textContent = "Link copied";
       }
-    } catch {}
+    } catch (error) {
+      // They closed the menu themselves.
+      if (error?.name === "AbortError") return;
+      const address = document.getElementById("address") ?? document.createElement("input");
+      address.id = "address";
+      address.readOnly = true;
+      address.value = link.url;
+      address.setAttribute("aria-label", "Link to this ruling. Copy it to share.");
+      share.after(address);
+      address.focus();
+      address.select();
+    }
   };
 }

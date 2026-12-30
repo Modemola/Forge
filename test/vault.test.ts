@@ -190,6 +190,9 @@ test("when nobody can write the card, it still agrees with the verdict", () => {
   assert.equal(sealed(turns("My ruling stands."), appeal("defendant")).winner, "defendant");
   assert.equal(sealed(turns("I overturn my ruling."), appeal("defendant")).winner, "plaintiff");
   assert.equal(sealed(turns("And that is all."), appeal("defendant")).winner, "defendant", "nothing is overturned by accident");
+  assert.equal(spokenWinner(turns("I find for your kettle.")), "defendant");
+  assert.equal(spokenWinner(turns("I find for plaintiff.")), "plaintiff");
+  assert.equal(spokenWinner(turns("I find for you.")), "plaintiff");
   assert.equal(spokenWinner(turns("I find the kettle guilty.")), "plaintiff");
   assert.equal(spokenWinner(turns("I find the kettle not guilty.")), "defendant");
   assert.equal(spokenWinner(turns("Court is adjourned.")), null);

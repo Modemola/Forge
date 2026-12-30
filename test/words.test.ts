@@ -31,8 +31,8 @@ test("mentions of age and looks are treated kindly, but an old laptop is fair ga
     "my hair is falling out", "it says my weight wrong", "it makes me look old", "it makes me look fat and I hate it", "I look terrible", "I feel awful", "I'm an old man", "I am a very tired mum", "my wrinkles",
   ], [
     "I'm suing my old laptop", "I'm suing my old phone", "I'm suing bad traffic", "I'm suing my terrible wifi", "I'm suing this ugly sofa", "I got a bad umbrella", "I'm tired of this kettle",
-    "my old printer jams", "forty emails a day", "I was forty minutes late", "I'm 20 metres away", "I have two of them", "I bought an old car", "I'm a bad cook", "I was old enough to know that",
-  ].filter((text) => text !== "I was old enough to know that"));
+    "my old printer jams", "forty emails a day", "I was forty minutes late", "I'm 20 metres away", "I have two of them", "I bought an old car", "I'm a bad cook",
+  ]);
 });
 
 test("forget me is heard however it is asked for, and never taken for a yes", () => {

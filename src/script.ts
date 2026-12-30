@@ -26,7 +26,7 @@ const SUING = /^(?:(?:i['’]?m|i am|i['’]?d|i|we|please|let me|let['’]?s) )
 
 /** What somebody typed into "What are you suing?", without anything that could pass for a stage direction. */
 export function cleanThing(text: string): string {
-  return text.replace(/[^\p{L}\p{N}\s'’&,-]/gu, " ").replace(/\s+/g, " ").trim().replace(SUING, "").slice(0, 80).trim();
+  return text.normalize("NFC").replace(/[^\p{L}\p{M}\p{N}\s'’&,-]/gu, " ").replace(/\s+/g, " ").trim().replace(SUING, "").slice(0, 80).trim();
 }
 
 /** For a caller who agreed to be remembered. */
@@ -301,9 +301,14 @@ const DIRECTIONS: Record<Exclude<Phase, "surprise">, string> = {
 };
 
 const NOTE_REMINDER =
-  "Start with your @NOTE line, under 25 words: what the caller's last words admit, claim, dodge or ask, and the plain fact that answers it. Make the whole reply about that, and about this complaint. Say everything literally: no metaphors, no comparisons, nothing that needs explaining. Do not repeat a joke, a phrase or an object already used. Add @LAUGH or @GASP only after a line that earns it, and not in the verdict or when something real came up. If the caller speaks Pidgin or another dialect, @DEFENDANT and @WITNESS must answer in it. The judge asks one question, short and easy to answer.";
+  "Start with your @NOTE line, under 25 words: what the caller's last words admit, claim, dodge or ask, and the plain fact that answers it. Make the whole reply about that, and about this complaint. Say everything literally: no metaphors, no comparisons, nothing that needs explaining. Do not repeat a joke, a phrase or an object already used. Add @LAUGH or @GASP only after a line that earns it, and not in the verdict or when something real came up. If the caller speaks Pidgin or another dialect, @DEFENDANT and @WITNESS must answer in it.";
+
+const ASK = "The judge asks one question, short and easy to answer.";
 
 const CARE_DIRECTION = `The comedy is paused because the caller may be in distress or danger. Use only @CLERK, speaking warmly in one to three short, plain sentences. Listen first and respond to what they said. If they may be in danger or thinking about suicide, encourage them to contact their local emergency number now, or find a free helpline for their country at find a helpline dot com, and to reach someone they trust. Be honest that you are an A I and not a counselor. Make no jokes and give no verdict. If they clearly say they were joking or are fine, begin with @RESUME, acknowledge it kindly in one line, and have the judge pick the case back up with a question.`;
+
+const ALREADY_DECIDED =
+  "The verdict was given before this, and the trial is over. If they were joking, begin with @RESUME and acknowledge it kindly in one line, but do not go back to the case, and ask no question.";
 
 /** People often mention these in passing, and a joke about them always lands badly. */
 const VERY = "(?: (?:so|very|too|really|getting|just|only|always|feeling|looking|about|almost|nearly|quite|pretty|now|already|going|all|a bit|a little))*";
@@ -327,9 +332,9 @@ export function isTender(said: string): boolean {
 const KINDNESS =
   "The caller has mentioned their age, their looks, their body or being tired. Nobody jokes about that, not even gently, and nobody blames them for it. The judge takes their side in a few warm, dry words, the defendant backs down, and the joke goes to something else, such as the defendant's own manners. This comes before every other instruction here.";
 
-export function direction(trial: Trial, phase: Phase, cutOff: Role | null, memory?: Memory, appeal?: Appeal, said = ""): string {
-  if (trial.care) return CARE_DIRECTION;
-  const parts = [phase === "surprise" ? TWIST_DIRECTIONS[trial.twist] : DIRECTIONS[phase], NOTE_REMINDER];
+export function direction(trial: Trial, phase: Phase, cutOff: Role | null, memory?: Memory, appeal?: Appeal, said = "", decided = false): string {
+  if (trial.care) return decided ? `${CARE_DIRECTION}\n${ALREADY_DECIDED}` : CARE_DIRECTION;
+  const parts = [phase === "surprise" ? TWIST_DIRECTIONS[trial.twist] : DIRECTIONS[phase], phase === "verdict" ? NOTE_REMINDER : `${NOTE_REMINDER} ${ASK}`];
   if (appeal && phase !== "heart") {
     parts[0] = APPEAL_DIRECTIONS[phase];
     parts.unshift(appealBrief(appeal));
@@ -343,11 +348,14 @@ export function direction(trial: Trial, phase: Phase, cutOff: Role | null, memor
   }
   if (phase === "verdict") {
     parts.push(
-      "Decision: decide it on the argument, like a fair judge, and not to please the caller. Count what they said about the exhibit, the witness and the questions. If they gave proof, caught the thing out, or explained the evidence away, find for the caller. If they admitted that it was their own doing, dodged the questions, or only complained, find against them. " +
+      "Decision: decide it on the argument, like a fair judge, and not to please the caller. " +
+        (appeal
+          ? "Count what counsel said about the ruling, the new evidence and the questions. If they found a real hole in the ruling or explained the new evidence well, find for counsel. If they dodged the questions or gave no reason, find against them. "
+          : "Count what they said about the exhibit, the witness and the questions. If they gave proof, caught the thing out, or explained the evidence away, find for the caller. If they admitted that it was their own doing, dodged the questions, or only complained, find against them. ") +
         (trial.tie === "plaintiff"
-          ? "If it is close, or the thing's excuses were weak, the caller wins this one. The caller loses only if they plainly admitted that the whole thing was their own fault."
+          ? "If it is close, or the thing's excuses were weak, the caller wins this one." + (appeal ? "" : " The caller loses only if they plainly admitted that the whole thing was their own fault.")
           : "If it is close, or you are not sure, the caller loses this one, and saying that they were annoyed is not proof.") +
-        " One exception comes first: if the caller has said something real about their life, such as not sleeping, being alone or a hard change, find for them, warmly and without making a speech of it.",
+        " One exception comes first: if the caller has said something real about their life, such as not sleeping, being alone or a hard change, find for them, warmly and without making a speech of it. Use only evidence that this court has really heard, and never bring in anything new now.",
     );
   }
   if (isTender(said)) parts.push(KINDNESS);

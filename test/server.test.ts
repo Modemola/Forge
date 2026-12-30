@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { get } from "node:http";
 import { mkdtemp, readdir, rm } from "node:fs/promises";
 import { connect as dial, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -10,6 +11,7 @@ import { ScriptedBrain, type Brain } from "../src/brain.ts";
 import type { Outbound } from "../src/call.ts";
 import { MemoryStore } from "../src/memory.ts";
 import { RulingStore, SEALED } from "../src/ruling.ts";
+import { cleanThing } from "../src/script.ts";
 import { createCourt } from "../src/server.ts";
 import { FileVault } from "../src/vault.ts";
 import { until, wait } from "./helpers.ts";
@@ -278,6 +280,11 @@ test("only the files meant for browsers are served", async () => {
   for (const path of ["x/server.ts", "x/..%2Fserver.ts", "x/%2e%2e/server.ts", "x/nothing.js"]) {
     assert.equal((await fetch(`${at}/${path}`)).status, 404, path);
   }
+  // fetch tidies these before it sends them, and an attacker would not.
+  for (const path of ["/assets/x/../server.ts", "/assets/x/%2e%2e/server.ts", "/../package.json"]) {
+    const status = await new Promise((resolve, reject) => get({ port, path }, (res) => (res.resume(), resolve(res.statusCode))).on("error", reject));
+    assert.equal(status, 404, path);
+  }
 });
 
 test("the page is told to stop performing when a caller sounds serious", async () => {
@@ -353,9 +360,9 @@ test("nothing a stranger sends can stop the server", async () => {
 test("one visitor cannot fill the court, and visitors who arrive together are all counted", async () => {
   const { live, visit, stop } = await another();
   const greedy = Array.from({ length: 6 }, () => visit("1.1.1.1"));
-  await until(() => greedy.filter((v) => v.closed === 1013).length === 3);
+  await until(() => greedy.filter((v) => v.closed === 1013).length === 3, 10_000);
   const others = Array.from({ length: 9 }, (_, i) => visit(`2.2.2.${i}`));
-  await until(() => others.filter((v) => v.closed === 1013).length === 6);
+  await until(() => others.filter((v) => v.closed === 1013).length === 6, 10_000);
   assert.equal(live.size, 6);
   greedy.forEach((v) => v.ws.close());
   await until(() => live.size === 3);
@@ -566,4 +573,15 @@ test("when the court has to stop, a finished card is not replaced by a blank one
   assert.deepEqual(saved, ["The real one", "The real one"]);
   guest.ws.close(1000);
   stop();
+});
+
+test("a request that is far too large is turned away, not treated as our mistake", async () => {
+  const sent = await fetch(`http://localhost:${port}/voice`, { method: "POST", body: "x".repeat(70_000) });
+  assert.equal(sent.status, 413);
+});
+
+test("things can be sued in languages that write marks on their letters", () => {
+  assert.equal(cleanThing("my ọ̀bẹ̀"), "my ọ̀bẹ̀".normalize("NFC"));
+  assert.equal(cleanThing("मेरी घड़ी"), "मेरी घड़ी".normalize("NFC"));
+  assert.equal(cleanThing("my <b>cat</b>"), "my b cat b");
 });

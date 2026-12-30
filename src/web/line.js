@@ -3,6 +3,8 @@
 // send, the court confirms what it hears, and whatever is missing is sent again.
 
 const PATIENCE_MS = 5_000;
+/** On a very slow network, longer than that, or a working line would be thrown away again and again. */
+const MOST_MS = 15_000;
 /** The first time, there is no trial to lose yet, so it can take longer. */
 const FIRST_MS = 15_000;
 const QUIET_MS = 4_000;
@@ -23,10 +25,13 @@ export function openLine(url, { receive, lost, waiting }) {
   let connecting;
   let lostAt = 0;
   let lastWord = 0;
+  let patience = PATIENCE_MS;
+  let began = 0;
 
   function connect() {
+    began = Date.now();
     const mine = (socket = new WebSocket(id ? `${url}${url.includes("?") ? "&" : "?"}line=${id}&after=${got}` : url));
-    connecting = id ? setTimeout(again, PATIENCE_MS) : setTimeout(() => stop(1006), FIRST_MS);
+    connecting = id ? setTimeout(again, patience) : setTimeout(() => stop(1006), FIRST_MS);
     mine.onopen = () => {
       // The first time, the court has nothing to catch up on.
       if (mine === socket && !id) resend();
@@ -40,6 +45,8 @@ export function openLine(url, { receive, lost, waiting }) {
         const back = Boolean(id);
         id = message.id;
         tries = lostAt = 0;
+        // What this took says how long an answer needs here.
+        patience = Math.min(Math.max(PATIENCE_MS, 2 * (Date.now() - began)), MOST_MS);
         heard(message.heard);
         if (back) {
           resend();
@@ -70,6 +77,7 @@ export function openLine(url, { receive, lost, waiting }) {
 
   function again() {
     clearTimeout(connecting);
+    if (lostAt) patience = Math.min(patience * 1.6, MOST_MS);
     const old = socket;
     socket = null;
     ready = false;
@@ -106,7 +114,7 @@ export function openLine(url, { receive, lost, waiting }) {
   const check = () => {
     if (!id || !ready) return;
     const now = Date.now();
-    if (unheard.length) return now - unheard[0].at > PATIENCE_MS && again();
+    if (unheard.length) return now - unheard[0].at > patience && again();
     // The only way to find out that a line is dead is to say something on it.
     if (now - lastWord > QUIET_MS) send({ type: "info", name: "here" });
   };

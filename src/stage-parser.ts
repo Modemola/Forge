@@ -29,7 +29,8 @@ export class StageParser {
   #line = "\n";
 
   push(chunk: string): StageEvent[] {
-    const whole = (this.#cue + chunk).replace(BRACKETED, "@$1 ");
+    // Some writers use bold text for the speaker.
+    const whole = (this.#cue + chunk.replace(/[*_#]/g, "")).replace(BRACKETED, "@$1 ");
     this.#cue = /\[[A-Z]{0,5}$/.exec(whole)?.[0] ?? "";
     const text = this.#line + whole.slice(0, whole.length - this.#cue.length);
     const start = /\n\s*\p{L}*$/u.exec(text)?.index ?? text.length;
@@ -63,6 +64,15 @@ export class StageParser {
         this.#buffer = this.#buffer.slice(word.length + 1).replace(/^[:.!]+/, "");
         continue;
       }
+      // "No @HOLD needed" inside a note is a thought, not an order.
+      if (this.#note && name === "HOLD") {
+        const next = /^@\p{L}+\s*(\S?)/u.exec(this.#buffer)![1]!;
+        if (!next && !final) break;
+        if (/\p{L}/u.test(next)) {
+          this.#buffer = this.#buffer.slice(word.length + 1);
+          continue;
+        }
+      }
       const known = isRole(name) || (DIRECTIVES as readonly string[]).includes(name);
       if (known || name === "NOTE") this.#note = !known;
       if (this.#note) {
@@ -84,16 +94,19 @@ export class StageParser {
   }
 
   #text(events: StageEvent[], raw: string): void {
-    const text = raw.replace(/[*_#]/g, "").replace(/\s+/g, " ");
+    const text = raw.replace(/\s+/g, " ");
     if (text) events.push({ kind: this.#note ? "note" : "text", text });
   }
 }
 
-/** Writers sometimes misspell a speaker, as in "JUDGESS", and it must not be read out. */
+const plain = (word: string) => word.normalize("NFD").replace(/\p{M}/gu, "").toUpperCase();
+
+/** Writers sometimes misspell a marker, as in "@JUDGESS" or "@NOTES", and it must not be read out. */
 function tidy(word: string): string {
-  const name = word.normalize("NFD").replace(/\p{M}/gu, "").toUpperCase();
+  const name = plain(word);
   if (word !== word.toUpperCase() || isRole(name)) return name;
-  return ROLES.find((role) => name.startsWith(role.slice(0, 4)) && name.length <= role.length + 3) ?? name;
+  const near = (extra: number) => (marker: string) => name.startsWith(marker.slice(0, 4)) && name.length <= marker.length + extra;
+  return DIRECTIVES.find(near(1)) ?? [...ROLES, "NOTE", ...REACTIONS].find(near(3)) ?? name;
 }
 
 /** Writers sometimes put the cue in brackets, where it would be read out. */
@@ -102,6 +115,6 @@ const BRACKETED = /\[(LAUGH|GASP|CHEER|GROAN)\]/g;
 /** Models sometimes forget the "@" on a line such as "DEFENDANT He hit me." */
 function addMissingMarkers(text: string): string {
   return text.replace(/(\n\s*)([A-Z]{4}\p{L}*)/gu, (whole, space: string, word: string) =>
-    isRole(tidy(word)) || word === "NOTE" || (REACTIONS as readonly string[]).includes(word) ? `${space}@${word}` : whole,
+    isRole(plain(word)) || word === "NOTE" || (REACTIONS as readonly string[]).includes(word) ? `${space}@${word}` : whole,
   );
 }

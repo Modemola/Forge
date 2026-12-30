@@ -113,10 +113,10 @@ export const SEALED: Ruling = {
 export function spokenWinner(turns: Turn[], appeal?: Appeal): Ruling["winner"] | null {
   const said = (turns.at(-1)?.spoken ?? []).filter((s) => s.role === "JUDGE").map((s) => s.text).join(" ");
   if (appeal) {
-    if (/\bI (hereby )?overturn\b/i.test(said)) return appeal.winner === "plaintiff" ? "defendant" : "plaintiff";
+    if (/\bI (hereby )?overturn\b(?! nothing)/i.test(said)) return appeal.winner === "plaintiff" ? "defendant" : "plaintiff";
     return /\bruling stands\b/i.test(said) ? appeal.winner : null;
   }
-  const found = /\bI find for (the plaintiff|you)?/i.exec(said);
+  const found = /\bI find for (?:((?:the )?plaintiff|you)\b)?/i.exec(said);
   if (found) return found[1] ? "plaintiff" : "defendant";
   const guilt = /\bI find\b[^.!?]*?\b(not )?guilty\b/i.exec(said);
   return guilt ? (guilt[1] ? "defendant" : "plaintiff") : null;

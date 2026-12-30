@@ -114,6 +114,8 @@ export class CourtCall {
   #nudges = 0;
   #closing = false;
   #ended = false;
+  /** The verdict has been given, so there is never a second one. */
+  #decided = false;
   /** Waiting for the caller to say whether we may remember them. */
   #asking = false;
   #cared = false;
@@ -137,6 +139,8 @@ export class CourtCall {
   #heardStart = false;
   /** The longest sound in this stretch. A gap that short is the gallery, not the end. */
   #longestSound = 0;
+  /** What was said to fill the wait before this reply. It is not part of the reply. */
+  #filler = "";
   #lastStop = 0;
   #waiting: NodeJS.Timeout | null = null;
   #limit: NodeJS.Timeout;
@@ -156,9 +160,9 @@ export class CourtCall {
 
   /** A trial has a time limit. Somebody in distress has a far longer one, until the trial goes on. */
   #overtime(): void {
-    if (this.#closing) return;
-    if (!this.trial.care) return this.#close(MISTRIAL);
-    if (Date.now() - this.#began > this.#timing.maxCareMs) return this.#close(CARE_LIMIT);
+    // A verdict may still turn into a serious moment, so the clock keeps running.
+    if (!this.#closing && !this.trial.care) return this.#close(MISTRIAL);
+    if (!this.#closing && Date.now() - this.#began > this.#timing.maxCareMs) return this.#close(CARE_LIMIT);
     this.#limit = setTimeout(() => this.#overtime(), Math.min(60_000, this.#timing.maxCallMs));
   }
 
@@ -347,7 +351,7 @@ export class CourtCall {
       this.#suing = "";
     }
     const phase = this.trial.phase();
-    const turn: Turn = { caller: said, cue: direction(this.trial, phase, this.#cutOff, this.#forgotten ? undefined : this.#options.memory, this.#appeal, said), spoken: [] };
+    const turn: Turn = { caller: said, cue: direction(this.trial, phase, this.#cutOff, this.#forgotten ? undefined : this.#options.memory, this.#appeal, said, this.#decided), spoken: [] };
     this.#cutOff = null;
     this.turns.push(turn);
 
@@ -366,7 +370,10 @@ export class CourtCall {
     }
 
     this.#failures = 0;
+    // They were only joking after the verdict.
+    if (this.#decided && !this.trial.care) return this.#afterVerdict();
     if (this.#closing) {
+      this.#decided = true;
       this.#play("gavel");
       this.#options.onVerdict?.(this.turns, this.#appeal);
       return this.#afterVerdict();
@@ -431,6 +438,7 @@ export class CourtCall {
     const before = this.#lastReaction;
     this.#lastReaction = null;
     let timedOut = false;
+    this.#filler = "";
 
     // Started again by every piece that arrives, so a writer that stops half-way is noticed too.
     const quiet = setTimeout(() => {
@@ -443,7 +451,9 @@ export class CourtCall {
       : [
           setTimeout(() => this.#play(this.#waitingSound(phase)), this.#timing.rustleMs),
           setTimeout(() => {
-            this.#say([phase === "heart" || isTender(turn.caller) ? GENTLE_STALLING : STALLING[this.#stalls++ % STALLING.length]!]);
+            const line = phase === "heart" || isTender(turn.caller) ? GENTLE_STALLING : STALLING[this.#stalls++ % STALLING.length]!;
+            this.#filler = line.text;
+            this.#say([line]);
             // Something to listen to if the wait goes on.
             this.#play("papers");
           }, this.#timing.stallMs),
@@ -534,7 +544,7 @@ export class CourtCall {
 
     const turn = this.turns.at(-1);
     if (turn?.spoken.length) {
-      const trimmed = trimToHeard(turn.spoken, heard);
+      const trimmed = trimToHeard(turn.spoken, heard, this.#filler);
       turn.spoken = trimmed.spoken;
       this.#cutOff = trimmed.cutOff;
       this.trial.interruptions += 1;
@@ -720,10 +730,14 @@ function isOn(value: unknown): boolean {
 }
 
 /** Drops whatever the caller talked over, so the court only remembers what they heard. */
-export function trimToHeard(spoken: Segment[], heard: string): { spoken: Segment[]; cutOff: Role | null } {
+export function trimToHeard(spoken: Segment[], heard: string, filler = ""): { spoken: Segment[]; cutOff: Role | null } {
   const last = spoken.at(-1)?.role ?? null;
-  const target = letters(heard);
+  let target = letters(heard);
   if (!target) return { spoken, cutOff: last };
+  const before = letters(filler);
+  // They cut in before the reply itself began.
+  if (before.startsWith(target)) return { spoken: [], cutOff: null };
+  if (before && target.startsWith(before)) target = target.slice(before.length);
 
   for (let i = 0; i < spoken.length; i++) {
     const joined = letters(spoken.slice(i).map((s) => s.text).join(" "));

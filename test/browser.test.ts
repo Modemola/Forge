@@ -53,16 +53,17 @@ const VOICE = `(() => {
   window.SpeechRecognition = window.webkitSpeechRecognition = class { start() { window.ears = this; } stop() { this.onend?.(); } abort() {} };
 })()`;
 
-type Server = { send: (...messages: object[]) => void; got: any[]; close: () => void };
+type Server = { send: (...messages: object[]) => void; got: any[]; close: (code?: number) => void };
 
 /** Opens the courtroom with this test playing the part of the server. */
-async function enter(query = "?sue=my+kettle", slowMs = 0) {
+async function enter(query = "?sue=my+kettle", slowMs = 0, extra = "") {
   const page = await browser.newPage({ viewport: { width: 390, height: 664 } });
   await page.addInitScript(VOICE);
+  if (extra) await page.addInitScript(extra);
   let server!: Server;
   await page.routeWebSocket(/\/practice/, async (ws: any) => {
     const got: any[] = [];
-    server = { got, send: (...messages) => messages.forEach((m) => ws.send(JSON.stringify(m))), close: () => ws.close({ code: 1012 }) };
+    server = { got, send: (...messages) => messages.forEach((m) => ws.send(JSON.stringify(m))), close: (code = 1012) => ws.close({ code }) };
     ws.onMessage((text: string) => got.push(JSON.parse(text)));
     if (slowMs) await wait(slowMs);
   });
@@ -351,5 +352,128 @@ test("an iPhone is only asked for kinds of English that it knows", options, asyn
   await page.evaluate("ears.onerror({ error: 'language-not-supported' }), ears.onend()");
   await page.click("#talk");
   assert.equal(await page.evaluate("ears.lang"), "en-US");
+  await page.close();
+});
+
+/** The court asks something, and the microphone opens. */
+async function asked({ server, page, shows }: Awaited<ReturnType<typeof enter>>, question = "Why?") {
+  server.send(speaker("JUDGE"), words(question));
+  await shows("talk", /Listening/);
+  return (transcript: string) => page.evaluate((said: string) => (window as any).ears.onresult({ results: [[{ transcript: said }]] }), transcript);
+}
+const answers = (server: Server) => server.got.filter((m) => m.type === "prompt" && m.last).map((m) => m.voicePrompt);
+
+test("what somebody says out loud is sent once, when they stop", options, async () => {
+  const trial = await enter();
+  const hear = await asked(trial);
+  await hear("it bit");
+  await hear("it bit me");
+  assert.deepEqual(answers(trial.server), []);
+  await trial.page.evaluate("window.ears.onend()");
+  await trial.shows("words", /It bit me/);
+  await until(() => answers(trial.server).length > 0);
+  assert.deepEqual(answers(trial.server), ["it bit me"]);
+  await trial.page.close();
+});
+
+test("a microphone that never says it has stopped does not hold up the trial", options, async () => {
+  const trial = await enter("?sue=my+kettle", 0, "webkitSpeechRecognition.prototype.stop = () => {}");
+  const hear = await asked(trial);
+  await hear("it bit me");
+  await trial.page.click("#talk");
+  await until(() => answers(trial.server).length > 0, 4_000);
+  assert.deepEqual(answers(trial.server), ["it bit me"]);
+  await trial.shows("talk", /Thinking/);
+  await trial.page.close();
+});
+
+test("a microphone from the last question cannot answer the next one", options, async () => {
+  const trial = await enter();
+  const errors: string[] = [];
+  trial.page.on("pageerror", (error: Error) => errors.push(error.message));
+  await (await asked(trial))("it bit me hard");
+  await trial.page.evaluate("window.old = window.ears");
+  await trial.page.fill("#text", "it bit me");
+  await trial.page.press("#text", "Enter");
+  await trial.page.evaluate("old.onerror({ error: 'not-allowed' })");
+  await asked(trial, "When was that?");
+  await trial.page.evaluate("old.onresult({ results: [[{ transcript: 'something else' }]] }); old.onend?.()");
+  await trial.shows("talk", /Listening/);
+  assert.doesNotMatch(await trial.read("words"), /omething else/);
+  assert.deepEqual(answers(trial.server), ["it bit me"]);
+  assert.deepEqual(errors, []);
+  await trial.page.close();
+});
+
+test("the stamp says what the ruling card will say", options, async () => {
+  await Promise.all(
+    ([
+      ["I find for the kettle. The plaintiff is guilty of neglect.", /You lost/],
+      ["I find for your kettle.", /You lost/],
+      ["I find for plaintiff.", /You won!/],
+      ["I find the kettle guilty.", /You won!/],
+      ["The ruling stands.", /You lost the appeal/],
+      ["I overturn my ruling.", /You won the appeal/],
+    ] as const).map(async ([said, outcome]) => {
+      const { page, server, shows } = await enter();
+      server.send(speaker("JUDGE"), words(said, false), { type: "ruling", id: "123456" }, { type: "end" });
+      await shows("outcome", outcome);
+      await page.close();
+    }),
+  );
+});
+
+test("a full court says so", options, async () => {
+  const { page, server, shows } = await enter();
+  server.close(1013);
+  await shows("outcome", /The court is full/);
+  await page.close();
+});
+
+test("a line that is slow, but works, is given the time it needs", options, async () => {
+  const page = await browser.newPage();
+  let lines = 0;
+  await page.routeWebSocket(/\/practice/, (ws: any) => {
+    const first = ++lines === 1;
+    setTimeout(() => ws.send(JSON.stringify({ type: "line", id: "a", heard: 99 })), first ? 0 : 6_000);
+    if (first) setTimeout(() => ws.close({ code: 4001 }), 200);
+  });
+  await page.goto(`${site}/practice`);
+  await page.click("#start");
+  await until(() => lines === 2, 5_000);
+  const end = Date.now() + 18_000;
+  while (!/Weak signal/.test(await page.textContent("#status"))) await wait(20);
+  while (/Weak signal/.test(await page.textContent("#status"))) {
+    if (Date.now() > end) assert.fail("it never came back");
+    await wait(100);
+  }
+  assert.ok(lines <= 4, `${lines} lines`);
+  await page.close();
+});
+
+test("the name of the case can be read on short screens too", options, async () => {
+  for (const [width, height] of [[667, 331], [640, 280], [320, 454], [568, 320], [844, 340], [390, 664]]) {
+    const page = await browser.newPage({ viewport: { width, height } });
+    await page.goto(`${site}/practice?sue=my+alarm+clock`);
+    const seen = await page.evaluate(`(() => {
+      const box = (s) => document.querySelector(s).getBoundingClientRect();
+      const h = document.querySelector(".lobby h1");
+      return { hidden: h.scrollHeight - h.clientHeight, top: box(".lobby h1").top, gap: box("footer").top - box("#start").bottom };
+    })()`);
+    assert.ok(seen.hidden <= 6 && seen.top >= 0 && seen.gap >= 0, `${width}x${height} ${JSON.stringify(seen)}`);
+    await page.close();
+  }
+});
+
+test("a ruling can be shared even where the browser refuses to copy", options, async () => {
+  const page = await browser.newPage();
+  await page.addInitScript(`Object.defineProperty(navigator, "share", { value: undefined }); Object.defineProperty(navigator, "clipboard", { value: undefined })`);
+  const store = new RulingStore(new FileVault(dir));
+  const id = await store.reserve();
+  await store.save(id, { ...SEALED, reason: "<img src=x onerror=window.hacked=1>", sentence: '"><script>window.hacked=1</script>' });
+  await page.goto(`${site}/ruling?id=${id}`);
+  await page.click("#share");
+  assert.equal(await page.inputValue("#address"), `${site}/ruling?id=${id}`);
+  assert.equal(await page.evaluate("window.hacked"), undefined);
   await page.close();
 });

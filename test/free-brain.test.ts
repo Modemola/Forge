@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { after, before, test } from "node:test";
-import { FallbackBrain, freeProviders, joinUp, ProviderBrain, toChat, writeFreeRuling, type Provider } from "../src/free-brain.ts";
+import { FallbackBrain, freeProviders, isWhole, joinUp, ProviderBrain, toChat, writeFreeRuling, type Provider } from "../src/free-brain.ts";
 import { SEALED } from "../src/ruling.ts";
 import { chooseServices } from "../src/services.ts";
 
@@ -27,7 +27,7 @@ const http = createServer((req, res) => {
     req.on("data", (bytes) => (body += bytes));
     req.on("end", () => {
       const last = JSON.parse(body).messages.at(-2).content;
-      const content = last === "@JUDGE I am" ? " @JUDGE late for lunch. Why?" : "wrong";
+      const content = last === "@JUDGE I " ? "@JUDGE am late for lunch. Why?" : "wrong";
       res.end(`data: ${JSON.stringify({ choices: [{ delta: { content }, finish_reason: "stop" }] })}\n\n`);
     });
   } else if (req.url === "/limited") {
@@ -158,4 +158,54 @@ test("nobody waits while the court thinks hard, but the ruling card may take its
   await collect(new ProviderBrain(listening).perform(scene, new AbortController().signal));
   await writeFreeRuling(scene.turns, [listening]);
   assert.deepEqual(efforts, ["minimal", "medium"]);
+});
+
+test("the second half of a reply never repeats, breaks a word or gets lost in a note", () => {
+  const cases = [
+    ["@CLERK The court calls the ", "\n@CLERK The court calls the duvet.", "duvet."],
+    ["@NOTE a.\n@CLERK The court calls the ", "@NOTE b.\n@CLERK The court calls the duvet.", "duvet."],
+    ["@NOTE a.\n@JUDGE I am ", "@NOTE Continue.\nlate for lunch. Why?", "late for lunch. Why?"],
+    ["@JUDGE You never ", "never serviced it?", "serviced it?"],
+    ["@CLERK The court calls the ", "@CLERK the duvet.", "duvet."],
+    ["@CLERK Yes.\n@JUDGE ", "@JUDGE Did you?", "Did you?"],
+    ["@CLERK Yes. ", "@CLERK Yes.", ""],
+  ];
+  for (const [begun, rest, expected] of cases) assert.equal(joinUp(begun!, rest!), expected, rest);
+});
+
+test("a question only finishes a reply when the judge asks it", () => {
+  const phase = "cross" as const;
+  assert.ok(isWhole("@NOTE x\n@DEFENDANT No.\n@JUDGE Why?", { phase, care: false }));
+  assert.ok(!isWhole("@DEFENDANT Who paid for me?", { phase, care: false }));
+  assert.ok(!isWhole("@NOTE Did they service it?", { phase, care: false }));
+  assert.ok(!isWhole("@CLERK Are you safe?", { phase, care: true }), "they may not have heard where to find help");
+  assert.ok(!isWhole("@DEFENDANT May I go now?", { phase: "verdict", care: false }));
+  assert.ok(!isWhole("@JUDGE May you go now?", { phase: "verdict", care: false }));
+  assert.ok(isWhole("@JUDGE No. Court is adjourned.", { phase: "verdict", care: false }));
+});
+
+test("a broken-off reply goes to a different service, on whole words, and is heard as it arrives", async () => {
+  const warn = console.warn;
+  console.warn = () => {};
+  const asked: string[] = [];
+  const breaks = { async *perform(scene: any) { asked.push("breaks"); yield "@JUDGE I call the gener"; throw new Error("broke off"); } };
+  const finishes = { async *perform(scene: any) {
+    asked.push(`finishes ${scene.begun}`);
+    yield "@JUDGE I call the generator. ";
+    yield "@DEFENDANT Me? ";
+    throw new Error("broke off again");
+  } };
+  const pieces: string[] = [];
+  await assert.rejects(async () => {
+    for await (const piece of new FallbackBrain([breaks, finishes]).perform(scene, new AbortController().signal)) pieces.push(piece);
+  }, /again/);
+  assert.deepEqual(asked, ["breaks", "finishes @JUDGE I call the "]);
+  assert.equal(pieces.join(""), "@JUDGE I call the generator. @DEFENDANT Me? ", "what did arrive is kept");
+  console.warn = warn;
+});
+
+test("once a service has started, a pause is noticed sooner than a slow start", async () => {
+  const began = Date.now();
+  await assert.rejects(collect(new ProviderBrain(provider("/stalls"), 5_000, 60).perform(scene, new AbortController().signal)), /quiet/);
+  assert.ok(Date.now() - began < 2_000);
 });
