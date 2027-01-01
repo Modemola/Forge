@@ -37,7 +37,8 @@ export type ServerConfig = {
 };
 
 const RECONNECT_MS = 20_000;
-const PRACTICE_PER_VISITOR = 15;
+/** Mobile networks often put many people behind one address. */
+const PRACTICE_PER_VISITOR = 60;
 const PING_MS = 30_000;
 /** How long a browser trial waits for somebody whose connection dropped. */
 const HOLD_MS = 60_000;
@@ -552,7 +553,7 @@ function main(): void {
   const port = Number(process.env.PORT) || 8080;
   // Render sets its own host name.
   const publicHost = process.env.PUBLIC_HOST || process.env.RENDER_EXTERNAL_HOSTNAME || "";
-  const practicePerDay = Number(process.env.PRACTICE_CALLS_PER_DAY ?? 40) || 0;
+  const practicePerDay = Number(process.env.PRACTICE_CALLS_PER_DAY ?? 200) || 0;
   const phoneLine = Boolean(authToken) || !production;
   if (production) {
     const missing: string[] = [];
